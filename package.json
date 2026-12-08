@@ -2,6 +2,7 @@
   "name": "doorman-server",
   "private": true,
   "version": "0.1.0",
+  "license": "Apache-2.0",
   "description": "Doorman.ai hosted server: chat and voice for people, and the Personal Agent Protocol for personal agents.",
   "type": "module",
   "engines": {
@@ -24,5 +25,10 @@
   "devDependencies": {
     "@types/node": "22.20.7",
     "typescript": "5.9.3"
+  },
+  "overrides": {
+    "@vercel/schedules": {
+      "@vercel/oidc": "4.0.9"
+    }
   }
 }
