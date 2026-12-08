@@ -1,0 +1,417 @@
+/**
+ * The HTTP service: for each site, its poppy.json, its Personal Agent Protocol endpoint, and the
+ * website widget's chat, voice, and search endpoints, plus the script a site adds to load the widget.
+ */
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { Hono, type Context } from 'hono';
+import { PapError } from './core/errors.ts';
+import { AgentDirectory } from './core/agents.ts';
+import { SessionVerifier, type Session } from './core/session.ts';
+import { ChatBrain, type ChatMessage } from './core/brain.ts';
+import { crawl, SiteKnowledge } from './core/knowledge.ts';
+import { Conversations, type Query } from './core/conversations.ts';
+import { BudgetedBrain, Limits, visitor } from './limits.ts';
+import { siteForHost, type SiteConfig } from './sites.ts';
+import type { Cache, Db } from './store.ts';
+import { postJson, safeGet } from './http.ts';
+
+export interface AppDeps {
+	db: Db;
+	cache: Cache;
+	sites: SiteConfig[];
+	/** Extra hosts that serve a site, such as a preview deployment's: host to site id. */
+	aliases?: Record<string, string>;
+	/** Runs a job after the response is sent. */
+	defer: (job: () => Promise<void>) => void;
+	env?: Record<string, string | undefined>;
+	get?: typeof safeGet;
+	post?: typeof postJson;
+}
+
+const MAX_BODY = 262144;
+const ENDPOINT = '/v1/conversations';
+const WIDGET_POSITIONS = ['bottom-right', 'bottom-left', 'bottom-center', 'middle-right', 'middle-left'] as const;
+
+/** Where the chat button sits. An empty or unknown value is the bottom-right corner. */
+export function widgetPosition(value: string | undefined): (typeof WIDGET_POSITIONS)[number] {
+	const v = (value ?? '').trim().toLowerCase();
+	return (WIDGET_POSITIONS as readonly string[]).includes(v) ? (v as (typeof WIDGET_POSITIONS)[number]) : 'bottom-right';
+}
+
+/** Unversioned static assets. Versioned requests (?v=) are cached for a year. */
+export const ASSET_CACHE = 'public, max-age=3600';
+export const VERSIONED_ASSET_CACHE = 'public, max-age=31536000, immutable';
+/** embed.js must be rechecked so it can point at a new widget hash. */
+export const EMBED_CACHE = 'public, max-age=0, must-revalidate';
+
+/**
+ * Id for `?v=` on a widget asset. Prefers a hash of the file, then the short
+ * Vercel git SHA, then the package version.
+ */
+export function assetVersionId(content: Buffer | null, env: { VERCEL_GIT_COMMIT_SHA?: string }, packageVersion: string): string {
+	if (content !== null) {
+		return createHash('sha256').update(content).digest('hex').slice(0, 12);
+	}
+	const sha = env.VERCEL_GIT_COMMIT_SHA ?? '';
+	if (/^[0-9a-f]{7,}$/i.test(sha)) {
+		return sha.slice(0, 7).toLowerCase();
+	}
+	return packageVersion;
+}
+
+function readBytes(url: URL): Buffer | null {
+	try {
+		return readFileSync(url);
+	} catch {
+		return null;
+	}
+}
+
+function packageVersion(): string {
+	try {
+		const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version?: unknown };
+		return typeof pkg.version === 'string' && pkg.version !== '' ? pkg.version : '0';
+	} catch {
+		return '0';
+	}
+}
+
+const VERSION_ENV = { VERCEL_GIT_COMMIT_SHA: process.env.VERCEL_GIT_COMMIT_SHA };
+const VERSION_PKG = packageVersion();
+/** Hashes are fixed for the life of the process. Literal paths so the files are traced into the function. */
+const WIDGET_VERSION = assetVersionId(readBytes(new URL('../public/assets/widget.js', import.meta.url)), VERSION_ENV, VERSION_PKG);
+const WORKLET_VERSION = assetVersionId(readBytes(new URL('../public/assets/mic-worklet.js', import.meta.url)), VERSION_ENV, VERSION_PKG);
+
+function versionedAsset(base: string, file: string, version: string): string {
+	return `${base}/assets/${file}?v=${encodeURIComponent(version)}`;
+}
+
+interface Site {
+	config: SiteConfig;
+	knowledge: SiteKnowledge;
+	brain: ChatBrain;
+	budgeted: BudgetedBrain;
+	limits: Limits;
+	verifier: SessionVerifier;
+	conversations: Conversations;
+	apiKey: string;
+}
+
+function json(c: Context, status: number, body: unknown, headers: Record<string, string> = {}): Response {
+	return new Response(JSON.stringify(body), {
+		status,
+		headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...headers },
+	});
+}
+
+export function createApp(deps: AppDeps): Hono {
+	const env = deps.env ?? process.env;
+	const agents = new AgentDirectory(deps.cache, deps.get);
+	const built = new Map<string, Site>();
+
+	function site(host: string): Site | null {
+		const h = host.toLowerCase();
+		let config = siteForHost(deps.sites, h);
+		if (config === null && deps.aliases?.[h] !== undefined) {
+			const base = deps.sites.find((s) => s.id === deps.aliases?.[h]);
+			config = base ? { ...base, domain: h } : null;
+		}
+		if (config === null) {
+			return null;
+		}
+		const cached = built.get(config.domain);
+		if (cached) {
+			return cached;
+		}
+		const apiKey = env[config.ai.api_key_env] ?? '';
+		const knowledge = new SiteKnowledge(deps.db, config.id, config.name, config.website);
+		const brain = new ChatBrain(knowledge, {
+			base_url: config.ai.base_url,
+			api_key: apiKey,
+			model: config.ai.model,
+			site_name: config.name,
+			instructions: config.instructions,
+			assistant_name: config.assistant_name,
+			max_reply_tokens: config.limits.max_reply_tokens,
+		}, deps.post);
+		const limits = new Limits(deps.cache, config.id);
+		const budgeted = new BudgetedBrain(brain, limits, config.limits.daily_replies);
+		const made: Site = {
+			config,
+			knowledge,
+			brain,
+			budgeted,
+			limits,
+			apiKey,
+			verifier: new SessionVerifier(deps.db, deps.cache, agents, config.id, `https://${config.domain}`, { rate: config.limits.agent_rate }),
+			conversations: new Conversations(deps.db, budgeted, deps.defer, {
+				max_wait: 25,
+				no_person: config.text.no_person,
+				unavailable: config.text.unavailable,
+				assistant_name: config.assistant_name,
+				history: 30,
+			}),
+		};
+		built.set(config.domain, made);
+		return made;
+	}
+
+	const app = new Hono();
+
+	app.use('*', async (c, next) => {
+		const s = site(c.req.header('host') ?? '');
+		if (s === null) {
+			return c.text('Not found.', 404, { 'Cache-Control': 'no-store' });
+		}
+		c.set('site' as never, s as never);
+		// A new site has no pages yet: read them in the background, at most every 10 minutes, rather than wait for the daily run.
+		if (!(await s.knowledge.hasPages()) && (await deps.cache.incr(`crawl_${s.config.id}`, 600)) === 1) {
+			deps.defer(async () => {
+				await crawl(deps.db, s.config.id, s.config.website, deps.get);
+			});
+		}
+		return next();
+	});
+
+	const current = (c: Context): Site => c.get('site' as never) as Site;
+
+	// ------------------------------------------------------------ discovery
+
+	app.get('/.well-known/poppy.json', (c) => {
+		const { config } = current(c);
+		if (!config.agents) {
+			return json(c, 404, { error: 'not_found' });
+		}
+		const organization: Record<string, string> = { name: config.name, domain: config.domain };
+		if (config.logo_uri) {
+			organization.logo_uri = config.logo_uri;
+		}
+		return json(c, 200, {
+			protocol_version: '1.0',
+			organization,
+			auth: { disabled: true },
+			agent: { protocols: [{ type: 'poppy', endpoint: `https://${config.domain}${ENDPOINT}`, description: config.description }] },
+		}, { 'Cache-Control': 'public, max-age=300', 'Access-Control-Allow-Origin': '*' });
+	});
+
+	// ------------------------------------------------------------ Personal Agent Protocol
+
+	async function conversation(c: Context, run: (s: Site, session: Session, body: string, query: Query) => Promise<{ status: number; body: unknown }>): Promise<Response> {
+		const s = current(c);
+		try {
+			if (!s.config.agents) {
+				throw PapError.notFound();
+			}
+			const body = c.req.method === 'POST' ? await c.req.text() : '';
+			if (Buffer.byteLength(body) > MAX_BODY) {
+				throw new PapError('invalid_request', 413, 'The body is too long.');
+			}
+			const path = new URL(c.req.url).pathname;
+			const session = await s.verifier.verify({
+				session: c.req.header('poppy-session') ?? null,
+				version: c.req.header('poppy-version') ?? null,
+				authorization: c.req.header('authorization') ?? null,
+			}, c.req.method, `https://${s.config.domain}${path}`);
+			const result = await run(s, session, body, c.req.query());
+			return json(c, result.status, result.body);
+		} catch (e) {
+			if (e instanceof PapError) {
+				return json(c, e.status, e.body(), e.headers);
+			}
+			console.error(e);
+			return json(c, 500, { error: 'server_error' });
+		}
+	}
+
+	app.post(ENDPOINT, (c) => conversation(c, (s, session, body, q) => s.conversations.start(session, body, q)));
+	app.post(`${ENDPOINT}/:id/messages`, (c) => conversation(c, (s, session, body, q) => s.conversations.message(session, c.req.param('id'), body, q)));
+	app.get(`${ENDPOINT}/:id/events`, (c) => conversation(c, (s, session, _body, q) => s.conversations.events(session, c.req.param('id'), q)));
+	app.post(`${ENDPOINT}/:id/handoff`, (c) => conversation(c, (s, session, body, q) => s.conversations.action(session, c.req.param('id'), 'handoff', body, q)));
+	app.post(`${ENDPOINT}/:id/handoff/cancel`, (c) => conversation(c, (s, session, body, q) => s.conversations.action(session, c.req.param('id'), 'cancel', body, q)));
+	app.post(`${ENDPOINT}/:id/close`, (c) => conversation(c, (s, session, body, q) => s.conversations.action(session, c.req.param('id'), 'close', body, q)));
+	app.all(`${ENDPOINT}/*`, (c) => json(c, 404, { error: 'conversation_not_found' }));
+	app.all(ENDPOINT, (c) => json(c, 405, { error: 'invalid_request' }, { Allow: 'POST' }));
+
+	// ------------------------------------------------------------ website widget
+
+	/** The widget's origin, when it is one of the site's pages; else null. */
+	function allowedOrigin(c: Context): string | null {
+		const origin = c.req.header('origin') ?? '';
+		return current(c).config.origins.includes(origin) ? origin : null;
+	}
+
+	function widgetHeaders(origin: string): Record<string, string> {
+		return { 'Access-Control-Allow-Origin': origin, Vary: 'Origin' };
+	}
+
+	function clientIp(c: Context): string {
+		return (c.req.header('x-forwarded-for') ?? '').split(',')[0].trim() || c.req.header('x-real-ip') || '';
+	}
+
+	function fail(c: Context, status: number, message: string, origin: string | null): Response {
+		return json(c, status, { message }, origin ? widgetHeaders(origin) : {});
+	}
+
+	app.options('/v1/*', (c) => {
+		const origin = allowedOrigin(c);
+		if (origin === null) {
+			return new Response(null, { status: 403 });
+		}
+		return new Response(null, {
+			status: 204,
+			headers: { ...widgetHeaders(origin), 'Access-Control-Allow-Methods': 'GET, POST', 'Access-Control-Allow-Headers': 'Content-Type', 'Access-Control-Max-Age': '600' },
+		});
+	});
+
+	app.post('/v1/chat', async (c) => {
+		const s = current(c);
+		const origin = allowedOrigin(c);
+		if (!s.config.chat) {
+			return fail(c, 404, 'Chat is turned off.', origin);
+		}
+		if (origin === null) {
+			return fail(c, 403, "This endpoint is for this website's own widget.", null);
+		}
+		if (!(await s.limits.allow(`chat_${visitor(clientIp(c))}`, 20, 300))) {
+			return fail(c, 429, "You're sending messages quickly. Please wait a few minutes.", origin);
+		}
+		const raw = await c.req.text();
+		let input: unknown = null;
+		try {
+			input = Buffer.byteLength(raw) <= MAX_BODY ? JSON.parse(raw) : null;
+		} catch {
+			input = null;
+		}
+		const list = input !== null && typeof input === 'object' && Array.isArray((input as { messages?: unknown }).messages) ? (input as { messages: unknown[] }).messages : [];
+		const messages: ChatMessage[] = [];
+		for (const m of list.slice(-12)) {
+			const role = m !== null && typeof m === 'object' ? (m as { role?: unknown }).role : null;
+			const content = m !== null && typeof m === 'object' && typeof (m as { content?: unknown }).content === 'string' ? ((m as { content: string }).content).trim() : '';
+			if ((role === 'user' || role === 'assistant') && content !== '') {
+				messages.push({ role, content: [...content].slice(0, 2000).join('') });
+			}
+		}
+		if (!messages.length || messages[messages.length - 1].role !== 'user') {
+			return fail(c, 400, 'Send at least one message from the visitor.', origin);
+		}
+		let reply = '';
+		try {
+			reply = (await s.budgeted.reply(messages, { channel: 'web' })).trim();
+		} catch (e) {
+			console.error(e);
+		}
+		return json(c, 200, { reply: reply || s.config.text.unavailable }, widgetHeaders(origin));
+	});
+
+	/** Gives the widget a short-lived token so the browser can open its own connection to the voice API. */
+	app.post('/v1/voice/session', async (c) => {
+		const s = current(c);
+		const origin = allowedOrigin(c);
+		if (!s.config.voice || s.apiKey === '') {
+			return fail(c, 404, 'Voice is turned off.', origin);
+		}
+		if (origin === null) {
+			return fail(c, 403, "This endpoint is for this website's own widget.", null);
+		}
+		const unavailable = "Voice isn't available right now. Please use the chat instead.";
+		if (!(await s.limits.allow(`voice_${visitor(clientIp(c))}`, 4, 600))
+			|| !(await s.limits.allow(`voice_${Limits.today()}`, s.config.limits.daily_voice, 86400))) {
+			return fail(c, 429, unavailable, origin);
+		}
+		const base = s.config.ai.base_url.replace(/\/+$/, '');
+		const response = await (deps.post ?? postJson)(`${base}/realtime/client_secrets`, { Authorization: `Bearer ${s.apiKey}` }, { expires_after: { seconds: 120 } }, 15000);
+		let token: unknown = null;
+		try {
+			token = response?.status === 200 ? (JSON.parse(response.body) as { value?: unknown }).value : null;
+		} catch {
+			token = null;
+		}
+		if (typeof token !== 'string' || token === '') {
+			return fail(c, 502, unavailable, origin);
+		}
+		const audio = { format: { type: 'audio/pcm', rate: 24000 } };
+		return json(c, 200, {
+			url: `wss://${new URL(base).host}/v1/realtime?model=${encodeURIComponent(s.config.ai.voice_model)}`,
+			token,
+			max_seconds: 60 * Math.max(1, s.config.limits.voice_minutes),
+			session: {
+				voice: s.config.ai.voice_name,
+				instructions: (await s.brain.system({ channel: 'voice' })) + "\n\nUse the search_site tool to look up anything the site information above doesn't answer.",
+				turn_detection: { type: 'server_vad' },
+				audio: { input: audio, output: audio },
+				tools: [{
+					type: 'function',
+					name: 'search_site',
+					description: "Search this website's pages. Returns the best matching pages with their text.",
+					parameters: { type: 'object', properties: { query: { type: 'string', description: 'A few keywords' } }, required: ['query'] },
+				}],
+			},
+		}, widgetHeaders(origin));
+	});
+
+	/** Site search for the voice agent's tool. It returns only the site's public pages. */
+	app.get('/v1/search', async (c) => {
+		const s = current(c);
+		const origin = allowedOrigin(c);
+		if (!s.config.voice) {
+			return fail(c, 404, 'Voice is turned off.', origin);
+		}
+		if (origin === null) {
+			return fail(c, 403, "This endpoint is for this website's own widget.", null);
+		}
+		if (!(await s.limits.allow(`search_${visitor(clientIp(c))}`, 40, 600))) {
+			return fail(c, 429, 'Too many searches.', origin);
+		}
+		const query = [...(c.req.query('q') ?? '').trim()].slice(0, 200).join('');
+		return json(c, 200, { pages: query === '' ? [] : await s.knowledge.search(query, 3) }, widgetHeaders(origin));
+	});
+
+	/** The script a site adds to its pages: it configures the widget and loads it. */
+	app.get('/embed.js', (c) => {
+		const { config, apiKey } = current(c);
+		const base = `https://${config.domain}`;
+		const settings = {
+			rest: `${base}/v1/`,
+			worklet: versionedAsset(base, 'mic-worklet.js', WORKLET_VERSION),
+			chat: config.chat,
+			voice: config.voice && apiKey !== '',
+			position: widgetPosition(env.DOORMAN_POSITION),
+			color: /^#[0-9a-f]{3,8}$/i.test(config.color) ? config.color : '#1f2937',
+			text: {
+				title: config.text.title,
+				subtitle: config.text.subtitle,
+				greeting: config.text.greeting,
+				open: 'Open the assistant',
+				close: 'Close',
+				input: 'Type your question',
+				send: 'Send',
+				talk: 'Talk',
+				stop: 'End call',
+				connecting: 'Connecting…',
+				listening: 'Listening. Go ahead.',
+				mic: 'Allow the microphone to talk with the assistant.',
+				error: 'Something went wrong. Please try again.',
+				ended: 'Call ended.',
+			},
+		};
+		const script = config.chat || settings.voice ? embedScript(base, settings) : '/* The assistant is turned off. */\n';
+		return new Response(script, {
+			headers: { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': EMBED_CACHE, 'Access-Control-Allow-Origin': '*' },
+		});
+	});
+
+	app.get('/', (c) => c.text(`Doorman.ai answers here for ${current(c).config.name}.`, 200, { 'Cache-Control': 'public, max-age=300' }));
+
+	/** Configures the widget, then loads it. `data-position` on the embed tag overrides the env default. */
+	function embedScript(base: string, settings: { position: string }): string {
+		const json = JSON.stringify(settings).replace(/</g, '\\u003c');
+		const positions = JSON.stringify(WIDGET_POSITIONS);
+		const widget = JSON.stringify(versionedAsset(base, 'widget.js', WIDGET_VERSION));
+		return `(function(){if(window.DoormanAi)return;var settings=${json};var me=document.currentScript;if(!me){var nodes=document.getElementsByTagName('script');for(var i=nodes.length-1;i>=0;i--){if(nodes[i].src&&nodes[i].src.indexOf('/embed.js')!==-1){me=nodes[i];break;}}}var chosen=me&&(me.getAttribute('data-position')||'').trim().toLowerCase();if(${positions}.indexOf(chosen)!==-1)settings.position=chosen;window.DoormanAi=settings;var s=document.createElement('script');s.src=${widget};s.defer=true;document.head.appendChild(s);})();\n`;
+	}
+
+	app.notFound((c) => c.text('Not found.', 404, { 'Cache-Control': 'no-store' }));
+
+	return app;
+}

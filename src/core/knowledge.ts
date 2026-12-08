@@ -1,0 +1,256 @@
+/**
+ * The site content the assistant answers from. A WordPress site has its own database; a hosted site
+ * is read from its public pages instead: the sitemap names them, a crawl stores their text, and a
+ * question finds the best matches by keyword, like the plugin's search.
+ */
+import type { Db } from '../store.ts';
+import { now } from '../store.ts';
+import { safeGet } from '../http.ts';
+
+export interface PageHit {
+	title: string;
+	url: string;
+	excerpt: string;
+}
+
+export interface Knowledge {
+	/** A short description of the site: name, tagline, and main pages. */
+	overview(): Promise<string>;
+	search(query: string, limit?: number): Promise<PageHit[]>;
+}
+
+const STOPWORDS = new Set(['the', 'and', 'for', 'are', 'with', 'you', 'your', 'that', 'this', 'what', 'when', 'where', 'which', 'how', 'can', 'does', 'have', 'has', 'from', 'about', 'user', 'users', 'wants', 'want', 'would', 'like', 'please', 'personal', 'agent', 'words', 'own', 'their', 'they', 'them', 'there', 'who', 'why', 'will', 'was', 'were', 'not', 'but', 'any', 'all', 'les', 'des', 'une', 'est', 'pour', 'que', 'qui', 'dans', 'avec', 'sur', 'vous', 'votre']);
+
+const MAX_PAGES = 150;
+const MAX_TEXT = 30000;
+
+interface PageRow {
+	url: string;
+	title: string;
+	description: string;
+	body: string;
+	lang: string;
+}
+
+export function words(text: string): string[] {
+	const found = new Map<string, number>();
+	for (const word of text.toLowerCase().split(/[^\p{L}\p{N}]+/u)) {
+		if ([...word].length >= 3 && !STOPWORDS.has(word)) {
+			found.set(word, [...word].length);
+		}
+	}
+	return [...found.entries()].sort((a, b) => b[1] - a[1]).map(([w]) => w);
+}
+
+function clip(text: string, length: number): string {
+	const chars = [...text];
+	return chars.length > length ? chars.slice(0, length).join('') + '…' : text;
+}
+
+/** The part of a page around its best match, so a long page still gives the right passage. */
+function passage(body: string, terms: string[], length: number): string {
+	const lower = body.toLowerCase();
+	let at = -1;
+	for (const term of terms) {
+		at = lower.indexOf(term);
+		if (at >= 0) {
+			break;
+		}
+	}
+	if (at < 300 || body.length <= length) {
+		return clip(body, length);
+	}
+	const start = body.lastIndexOf(' ', at - 300) + 1;
+	return '…' + clip(body.slice(start), length);
+}
+
+export class SiteKnowledge implements Knowledge {
+	private db: Db;
+	private site: string;
+	private name: string;
+	private website: string;
+
+	constructor(db: Db, site: string, name: string, website: string) {
+		this.db = db;
+		this.site = site;
+		this.name = name;
+		this.website = website;
+	}
+
+	async hasPages(): Promise<boolean> {
+		return (await this.db.all('SELECT 1 FROM pages WHERE site = ? LIMIT 1', [this.site])).length > 0;
+	}
+
+	private async pages(): Promise<PageRow[]> {
+		return (await this.db.all('SELECT url, title, description, body, lang FROM pages WHERE site = ? ORDER BY url', [this.site])) as unknown as PageRow[];
+	}
+
+	async overview(): Promise<string> {
+		const pages = await this.pages();
+		const home = pages.find((p) => p.url.replace(/\/$/, '') === this.website.replace(/\/$/, '')) ?? pages[0];
+		const lines = [`Name: ${this.name}`, `Address: ${this.website}`];
+		if (home?.description) {
+			lines.push(`Tagline: ${home.description}`);
+		}
+		if (home?.lang) {
+			lines.push(`Language: ${home.lang}`);
+		}
+		if (home) {
+			lines.push(`Home page: ${clip(home.body, 1200)}`);
+		}
+		if (pages.length) {
+			lines.push('Pages:');
+			for (const page of pages.slice(0, 30)) {
+				lines.push(`- ${page.title || page.url}: ${page.url}`);
+			}
+		}
+		return lines.join('\n');
+	}
+
+	async search(query: string, limit = 4): Promise<PageHit[]> {
+		const terms = words(query).slice(0, 6);
+		if (!terms.length) {
+			return [];
+		}
+		const scored: { page: PageRow; score: number }[] = [];
+		for (const page of await this.pages()) {
+			const title = page.title.toLowerCase();
+			const body = page.body.toLowerCase();
+			let score = 0;
+			for (const term of terms) {
+				const inBody = Math.min(5, body.split(term).length - 1);
+				score += (title.includes(term) ? 6 : 0) + inBody * (1 + term.length / 10);
+			}
+			if (score > 0) {
+				scored.push({ page, score });
+			}
+		}
+		scored.sort((a, b) => b.score - a.score);
+		return scored.slice(0, limit).map(({ page }) => ({
+			title: page.title || page.url,
+			url: page.url,
+			excerpt: passage(page.body, terms, 1500),
+		}));
+	}
+}
+
+// ---------------------------------------------------------------- crawling
+
+function decodeEntities(text: string): string {
+	const named: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', rsquo: '’', lsquo: '‘', rdquo: '”', ldquo: '“', mdash: '—', ndash: '–', hellip: '…' };
+	return text.replace(/&(#x[0-9a-f]+|#[0-9]+|[a-z]+);/gi, (all, code: string) => {
+		if (code[0] === '#') {
+			const n = code[1] === 'x' || code[1] === 'X' ? parseInt(code.slice(2), 16) : parseInt(code.slice(1), 10);
+			return Number.isFinite(n) && n > 0 && n < 0x110000 ? String.fromCodePoint(n) : all;
+		}
+		return named[code.toLowerCase()] ?? all;
+	});
+}
+
+function attr(tag: string, name: string): string {
+	const m = new RegExp(`${name}\\s*=\\s*("([^"]*)"|'([^']*)')`, 'i').exec(tag);
+	return m ? decodeEntities(m[2] ?? m[3] ?? '') : '';
+}
+
+/** The readable parts of an HTML page: title, description, language, and the text people see. */
+export function readPage(html: string): { title: string; description: string; lang: string; body: string } {
+	const title = decodeEntities((/<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)?.[1] ?? '').trim());
+	let description = '';
+	for (const tag of html.match(/<meta\b[^>]*>/gi) ?? []) {
+		const key = (attr(tag, 'name') || attr(tag, 'property')).toLowerCase();
+		if (key === 'description' || (key === 'og:description' && description === '')) {
+			description = attr(tag, 'content').trim();
+		}
+	}
+	const lang = attr(/<html\b[^>]*>/i.exec(html)?.[0] ?? '', 'lang');
+	const main = /<body\b[^>]*>([\s\S]*)<\/body>/i.exec(html)?.[1] ?? html;
+	const body = decodeEntities(
+		main
+			.replace(/<(script|style|noscript|svg|template|iframe)\b[\s\S]*?<\/\1>/gi, ' ')
+			.replace(/<!--[\s\S]*?-->/g, ' ')
+			.replace(/<\/?(br|p|div|h[1-6]|li|ul|ol|section|article|nav|header|footer|main|blockquote|tr|table)\b[^>]*>/gi, '\n')
+			.replace(/<[^>]+>/g, ' '),
+	)
+		.replace(/[ \t\r\f\v ]+/g, ' ')
+		.replace(/ *\n[\s]*/g, '\n')
+		.trim()
+		.split('\n')
+		.filter((line, i, all) => line !== '' && all.indexOf(line) === i) // Menus and footers repeat; keep each line once.
+		.join('\n');
+	return { title, description, lang, body: clip(body, MAX_TEXT) };
+}
+
+/** Page URLs from a sitemap or sitemap index, one level of indexes deep, on the site's own host. */
+export async function sitemapUrls(website: string, get: typeof safeGet = safeGet): Promise<string[]> {
+	const host = new URL(website).host;
+	const locs = (xml: string) => [...xml.matchAll(/<loc>\s*([^<\s]+)\s*<\/loc>/gi)].map((m) => decodeEntities(m[1]));
+	const root = await get(new URL('/sitemap.xml', website).href, 2_000_000, 15000, 'application/xml');
+	if (root === null || root.status !== 200) {
+		return [website];
+	}
+	const urls: string[] = [];
+	const visit = (list: string[]) => {
+		for (const url of list) {
+			try {
+				if (new URL(url).host === host && !urls.includes(url) && urls.length < MAX_PAGES) {
+					urls.push(url);
+				}
+			} catch {
+				// Not a URL.
+			}
+		}
+	};
+	if (/<sitemapindex\b/i.test(root.body)) {
+		for (const child of locs(root.body).slice(0, 20)) {
+			if (new URL(child).host !== host) {
+				continue;
+			}
+			const sub = await get(child, 2_000_000, 15000, 'application/xml');
+			if (sub !== null && sub.status === 200) {
+				visit(locs(sub.body));
+			}
+		}
+	} else {
+		visit(locs(root.body));
+	}
+	const home = website.replace(/\/$/, '');
+	if (!urls.some((u) => u.replace(/\/$/, '') === home)) {
+		urls.unshift(website);
+	}
+	return urls.slice(0, MAX_PAGES);
+}
+
+/** Reads the site's pages into the database. Pages that are gone from the sitemap are dropped. */
+export async function crawl(db: Db, site: string, website: string, get: typeof safeGet = safeGet): Promise<{ pages: number; failed: string[] }> {
+	const urls = await sitemapUrls(website, get);
+	const failed: string[] = [];
+	const kept: string[] = [];
+	const queue = [...urls];
+	const worker = async () => {
+		for (let url = queue.shift(); url !== undefined; url = queue.shift()) {
+			const response = await get(url, 3_000_000, 15000, 'text/html');
+			if (response === null || response.status !== 200) {
+				failed.push(url);
+				continue;
+			}
+			const page = readPage(response.body);
+			await db.run(
+				`INSERT INTO pages (site, url, title, description, body, lang, fetched_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+				 ON CONFLICT (site, url) DO UPDATE SET title = EXCLUDED.title, description = EXCLUDED.description,
+				 body = EXCLUDED.body, lang = EXCLUDED.lang, fetched_at = EXCLUDED.fetched_at`,
+				[site, url, page.title, page.description, page.body, page.lang, now()],
+			);
+			kept.push(url);
+		}
+	};
+	await Promise.all([worker(), worker(), worker(), worker()]);
+	if (kept.length) {
+		const known = await db.all('SELECT url FROM pages WHERE site = ?', [site]);
+		for (const row of known) {
+			if (!kept.includes(String(row.url)) && !failed.includes(String(row.url))) {
+				await db.run('DELETE FROM pages WHERE site = ? AND url = ?', [site, String(row.url)]);
+			}
+		}
+	}
+	return { pages: kept.length, failed };
+}

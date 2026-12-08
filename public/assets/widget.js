@@ -1,0 +1,339 @@
+/* Doorman.ai widget: chat and voice for website visitors. No dependencies. */
+( function () {
+	'use strict';
+	const cfg = window.DoormanAi;
+	if ( ! cfg || document.querySelector( 'doorman-ai-widget' ) ) {
+		return;
+	}
+	const t = cfg.text;
+	const RATE = 24000;
+	const POSITIONS = [ 'bottom-right', 'bottom-left', 'bottom-center', 'middle-right', 'middle-left' ];
+	const position = POSITIONS.indexOf( cfg.position ) === -1 ? 'bottom-right' : cfg.position;
+
+	const css = `
+:host { all: initial; position: fixed; right: 20px; bottom: 20px; z-index: 2147483000;
+	font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: #111827; }
+:host(.bottom-left) { right: auto; left: 20px; }
+:host(.bottom-center) { right: auto; left: 50%; transform: translateX(-50%); }
+:host(.middle-right) { bottom: auto; top: 50%; transform: translateY(-50%); }
+:host(.middle-left) { right: auto; bottom: auto; left: 20px; top: 50%; transform: translateY(-50%); }
+* { box-sizing: border-box; }
+button { font: inherit; cursor: pointer; border: 0; }
+button:focus-visible, textarea:focus-visible { outline: 2px solid var(--fd); outline-offset: 2px; }
+.launch { width: 56px; height: 56px; border-radius: 50%; background: var(--fd); color: #fff;
+	display: grid; place-items: center; box-shadow: 0 6px 20px rgba(0,0,0,.22); margin-left: auto; }
+:host(.bottom-left) .launch { margin-left: 0; margin-right: auto; }
+:host(.bottom-center) .launch { margin-left: auto; margin-right: auto; }
+:host(.middle-right) .wrap { display: flex; flex-direction: row; align-items: center; }
+:host(.middle-left) .wrap { display: flex; flex-direction: row-reverse; align-items: center; }
+:host(.middle-right) .launch, :host(.middle-left) .launch { margin-left: 0; margin-right: 0; flex: none; }
+.launch svg { width: 26px; height: 26px; }
+.panel { display: none; flex-direction: column; width: min(380px, calc(100vw - 40px));
+	height: min(560px, calc(100vh - 110px)); margin-bottom: 12px; background: #fff; border-radius: 16px;
+	box-shadow: 0 12px 40px rgba(0,0,0,.24); overflow: hidden; }
+/* 108px: 20px edges, the 56px launcher, and the 12px gap, so a side panel stays on screen. */
+:host(.middle-right) .panel, :host(.middle-left) .panel {
+	width: min(380px, calc(100vw - 108px)); height: min(560px, calc(100vh - 40px)); margin-bottom: 0; }
+:host(.middle-right) .panel { margin-right: 12px; }
+:host(.middle-left) .panel { margin-left: 12px; }
+.open .panel { display: flex; }
+header { background: var(--fd); color: #fff; padding: 14px 16px; display: flex; align-items: center; gap: 10px; }
+header div { flex: 1; min-width: 0; }
+header strong { display: block; font-size: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+header small { opacity: .85; font-size: 12px; }
+header button { background: transparent; color: #fff; font-size: 22px; line-height: 1; padding: 4px 8px; border-radius: 8px; }
+.log { flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 8px; background: #f9fafb; }
+.msg { max-width: 85%; padding: 9px 12px; border-radius: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.msg a { color: inherit; }
+.bot { background: #fff; border: 1px solid #e5e7eb; align-self: flex-start; border-bottom-left-radius: 4px; }
+.me { background: var(--fd); color: #fff; align-self: flex-end; border-bottom-right-radius: 4px; }
+.note { align-self: center; font-size: 12.5px; color: #6b7280; text-align: center; }
+.typing { color: #6b7280; }
+form { display: flex; gap: 8px; padding: 10px; border-top: 1px solid #e5e7eb; background: #fff; align-items: flex-end; }
+textarea { flex: 1; resize: none; border: 1px solid #d1d5db; border-radius: 12px; padding: 9px 12px;
+	font: inherit; color: inherit; background: #fff; max-height: 110px; min-height: 40px; }
+form button { height: 40px; padding: 0 14px; border-radius: 12px; background: var(--fd); color: #fff; font-weight: 600; }
+form button.ghost { background: #f3f4f6; color: #111827; display: inline-flex; align-items: center; gap: 6px; }
+form button.live { background: #b91c1c; color: #fff; }
+form button:disabled { opacity: .55; cursor: default; }
+form svg { width: 18px; height: 18px; }
+@media (max-width: 520px) {
+	:host(.middle-right), :host(.middle-left) { top: auto; bottom: 20px; transform: none; }
+	:host(.middle-right) .wrap, :host(.middle-left) .wrap { flex-direction: column; align-items: stretch; }
+	:host(.middle-right) .panel, :host(.middle-left) .panel {
+		width: min(380px, calc(100vw - 40px)); height: min(560px, calc(100vh - 110px)); margin: 0 0 12px; }
+	:host(.middle-right) .launch { margin-left: auto; }
+	:host(.middle-left) .launch { margin-left: 0; margin-right: auto; }
+}
+@media (prefers-reduced-motion: no-preference) { .panel { animation: fd-in .16s ease-out; } }
+@keyframes fd-in { from { opacity: 0; transform: translateY(8px); } }
+`;
+	const icon = {
+		chat: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/></svg>',
+		mic: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>',
+	};
+
+	class Widget extends HTMLElement {
+		connectedCallback() {
+			this.classList.add( position );
+			const root = this.attachShadow( { mode: 'open' } );
+			this.style.setProperty( '--fd', cfg.color );
+			root.innerHTML = `<style>${ css }</style>
+<div class="wrap">
+	<section class="panel" role="dialog" aria-label="${ esc( t.title ) }">
+		<header><div><strong>${ esc( t.title ) }</strong><small>${ esc( t.subtitle ) }</small></div>
+			<button type="button" class="x" aria-label="${ esc( t.close ) }">&times;</button></header>
+		<div class="log" aria-live="polite"></div>
+		<form>
+			${ cfg.chat ? `<textarea rows="1" maxlength="2000" aria-label="${ esc( t.input ) }" placeholder="${ esc( t.input ) }"></textarea>` : '' }
+			${ cfg.voice ? `<button type="button" class="ghost talk">${ icon.mic }<span>${ esc( t.talk ) }</span></button>` : '' }
+			${ cfg.chat ? `<button type="submit">${ esc( t.send ) }</button>` : '' }
+		</form>
+	</section>
+	<button type="button" class="launch" aria-label="${ esc( t.open ) }" aria-expanded="false">${ icon.chat }</button>
+</div>`;
+			this.wrap = root.querySelector( '.wrap' );
+			this.log = root.querySelector( '.log' );
+			this.input = root.querySelector( 'textarea' );
+			this.talk = root.querySelector( '.talk' );
+			this.history = [];
+			this.call = null;
+
+			const launch = root.querySelector( '.launch' );
+			const toggle = ( open ) => {
+				this.wrap.classList.toggle( 'open', open );
+				launch.setAttribute( 'aria-expanded', String( open ) );
+				if ( open ) {
+					if ( ! this.log.children.length ) {
+						this.add( 'bot', t.greeting );
+					}
+					( this.input || this.talk ).focus();
+				} else if ( this.call ) {
+					this.endCall();
+				}
+			};
+			launch.addEventListener( 'click', () => toggle( ! this.wrap.classList.contains( 'open' ) ) );
+			root.querySelector( '.x' ).addEventListener( 'click', () => { toggle( false ); launch.focus(); } );
+			root.addEventListener( 'keydown', ( e ) => {
+				if ( e.key === 'Escape' ) { toggle( false ); launch.focus(); }
+			} );
+			root.querySelector( 'form' ).addEventListener( 'submit', ( e ) => { e.preventDefault(); this.send(); } );
+			if ( this.input ) {
+				this.input.addEventListener( 'keydown', ( e ) => {
+					if ( e.key === 'Enter' && ! e.shiftKey && ! e.isComposing ) { e.preventDefault(); this.send(); }
+				} );
+			}
+			if ( this.talk ) {
+				this.talk.addEventListener( 'click', () => ( this.call ? this.endCall() : this.startCall() ) );
+			}
+
+			// Any link to #doorman-chat on this page, or any element with the class
+			// doorman-ai-open, opens the chat. Capture phase, so a theme's own handler
+			// for # links (smooth scrolling, say) can't swallow the click first.
+			document.addEventListener( 'click', ( e ) => {
+				const el = e.target && e.target.closest ? e.target.closest( 'a[href*="#doorman-chat"], .doorman-ai-open' ) : null;
+				if ( ! el || this.contains( el ) ) {
+					return;
+				}
+				if ( el.tagName === 'A' ) {
+					const url = new URL( el.href, location.href );
+					if ( url.hash !== '#doorman-chat' || url.origin + url.pathname !== location.origin + location.pathname ) {
+						return; // A link to another page: let it go there; the hash opens the chat on arrival.
+					}
+				}
+				e.preventDefault();
+				toggle( true );
+			}, true );
+			if ( location.hash === '#doorman-chat' ) {
+				toggle( true );
+			}
+		}
+
+		add( kind, text ) {
+			const el = document.createElement( 'div' );
+			el.className = kind === 'note' ? 'note' : 'msg ' + kind;
+			el.textContent = text;
+			this.log.appendChild( el );
+			this.log.scrollTop = this.log.scrollHeight;
+			return el;
+		}
+
+		// ------------------------------------------------------------ chat
+
+		async send() {
+			const text = this.input ? this.input.value.trim() : '';
+			if ( ! text || this.busy ) {
+				return;
+			}
+			this.input.value = '';
+			this.add( 'me', text );
+			this.history.push( { role: 'user', content: text } );
+			if ( this.call && this.call.ws.readyState === 1 ) {
+				// During a call, typed text goes to the voice agent.
+				this.call.ws.send( JSON.stringify( { type: 'conversation.item.create', item: { type: 'message', role: 'user', content: [ { type: 'input_text', text } ] } } ) );
+				this.call.ws.send( JSON.stringify( { type: 'response.create' } ) );
+				return;
+			}
+			this.busy = true;
+			const typing = this.add( 'bot typing', '…' );
+			try {
+				const res = await fetch( cfg.rest + 'chat', {
+					method: 'POST',
+					headers: { 'Content-Type': 'application/json' },
+					body: JSON.stringify( { messages: this.history.slice( -12 ) } ),
+				} );
+				const data = await res.json();
+				const reply = data.reply || data.message || t.error;
+				typing.className = 'msg bot';
+				typing.textContent = reply;
+				if ( data.reply ) {
+					this.history.push( { role: 'assistant', content: reply } );
+				}
+			} catch ( err ) {
+				typing.className = 'note';
+				typing.textContent = t.error;
+			}
+			this.busy = false;
+			this.log.scrollTop = this.log.scrollHeight;
+		}
+
+		// ------------------------------------------------------------ voice
+
+		async startCall() {
+			const call = ( this.call = { nodes: [], playing: [], playAt: 0 } );
+			this.talk.classList.add( 'live' );
+			this.talk.querySelector( 'span' ).textContent = t.stop;
+			const status = this.add( 'note', t.connecting );
+			try {
+				call.stream = await navigator.mediaDevices.getUserMedia( { audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } } );
+			} catch ( err ) {
+				status.textContent = t.mic;
+				return this.endCall( true );
+			}
+			try {
+				const res = await fetch( cfg.rest + 'voice/session', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' } );
+				const data = await res.json();
+				if ( ! res.ok ) {
+					status.textContent = data.message || t.error;
+					return this.endCall( true );
+				}
+				if ( this.call !== call ) {
+					return;
+				}
+				call.ctx = new AudioContext( { sampleRate: RATE } );
+				await call.ctx.audioWorklet.addModule( cfg.worklet );
+				const ws = ( call.ws = new WebSocket( data.url, [ 'xai-client-secret.' + data.token ] ) );
+				ws.onopen = () => {
+					ws.send( JSON.stringify( { type: 'session.update', session: data.session } ) );
+					const source = call.ctx.createMediaStreamSource( call.stream );
+					const mic = new AudioWorkletNode( call.ctx, 'doorman-ai-mic' );
+					mic.port.onmessage = ( e ) => {
+						if ( ws.readyState === 1 ) {
+							ws.send( JSON.stringify( { type: 'input_audio_buffer.append', audio: toBase64( e.data ) } ) );
+						}
+					};
+					source.connect( mic );
+					call.nodes.push( source, mic );
+					status.textContent = t.listening;
+					call.timer = setTimeout( () => this.endCall(), data.max_seconds * 1000 );
+				};
+				ws.onmessage = ( e ) => this.onVoiceEvent( call, e );
+				ws.onerror = () => { status.textContent = t.error; };
+				ws.onclose = () => { if ( this.call === call ) { this.endCall(); } };
+			} catch ( err ) {
+				status.textContent = t.error;
+				this.endCall( true );
+			}
+		}
+
+		onVoiceEvent( call, e ) {
+			let ev;
+			try { ev = JSON.parse( e.data ); } catch ( err ) { return; }
+			const type = ev.type || '';
+			if ( type === 'response.output_audio.delta' || type === 'response.audio.delta' ) {
+				this.play( call, ev.delta );
+			} else if ( type === 'input_audio_buffer.speech_started' ) {
+				// The visitor started talking: stop what the assistant is saying.
+				call.playing.forEach( ( n ) => { try { n.stop(); } catch ( err ) {} } );
+				call.playing = [];
+				call.playAt = 0;
+			} else if ( /^response\.(output_)?audio_transcript\.delta$/.test( type ) && typeof ev.delta === 'string' ) {
+				if ( ! call.bubble ) {
+					call.bubble = this.add( 'bot', '' );
+				}
+				call.bubble.textContent += ev.delta;
+				this.log.scrollTop = this.log.scrollHeight;
+			} else if ( type === 'response.done' ) {
+				call.bubble = null;
+			} else if ( type === 'response.function_call_arguments.done' && ev.name === 'search_site' ) {
+				this.searchSite( call, ev );
+			} else if ( type === 'error' ) {
+				this.add( 'note', t.error );
+			}
+		}
+
+		async searchSite( call, ev ) {
+			let output = { pages: [] };
+			try {
+				const q = JSON.parse( ev.arguments || '{}' ).query || '';
+				const res = await fetch( cfg.rest + 'search?q=' + encodeURIComponent( q ) );
+				if ( res.ok ) { output = await res.json(); }
+			} catch ( err ) {}
+			if ( call.ws.readyState === 1 ) {
+				call.ws.send( JSON.stringify( { type: 'conversation.item.create', item: { type: 'function_call_output', call_id: ev.call_id, output: JSON.stringify( output ) } } ) );
+				call.ws.send( JSON.stringify( { type: 'response.create' } ) );
+			}
+		}
+
+		play( call, base64 ) {
+			if ( ! base64 || ! call.ctx ) {
+				return;
+			}
+			const bytes = Uint8Array.from( atob( base64 ), ( c ) => c.charCodeAt( 0 ) );
+			const pcm = new Int16Array( bytes.buffer, 0, bytes.length >> 1 );
+			const buffer = call.ctx.createBuffer( 1, pcm.length, RATE );
+			const out = buffer.getChannelData( 0 );
+			for ( let i = 0; i < pcm.length; i++ ) { out[ i ] = pcm[ i ] / 0x8000; }
+			const node = call.ctx.createBufferSource();
+			node.buffer = buffer;
+			node.connect( call.ctx.destination );
+			call.playAt = Math.max( call.playAt, call.ctx.currentTime + 0.03 );
+			node.start( call.playAt );
+			call.playAt += buffer.duration;
+			call.playing.push( node );
+			node.onended = () => { call.playing = call.playing.filter( ( n ) => n !== node ); };
+		}
+
+		endCall( quiet ) {
+			const call = this.call;
+			if ( ! call ) {
+				return;
+			}
+			this.call = null;
+			clearTimeout( call.timer );
+			if ( call.ws && call.ws.readyState < 2 ) { call.ws.close(); }
+			if ( call.stream ) { call.stream.getTracks().forEach( ( track ) => track.stop() ); }
+			call.nodes.forEach( ( n ) => { try { n.disconnect(); } catch ( err ) {} } );
+			if ( call.ctx ) { call.ctx.close(); }
+			this.talk.classList.remove( 'live' );
+			this.talk.querySelector( 'span' ).textContent = t.talk;
+			if ( ! quiet ) { this.add( 'note', t.ended ); }
+		}
+	}
+
+	function esc( s ) {
+		return String( s ).replace( /[&<>"']/g, ( c ) => ( { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ c ] ) );
+	}
+	function toBase64( buffer ) {
+		const bytes = new Uint8Array( buffer );
+		let s = '';
+		for ( let i = 0; i < bytes.length; i += 0x8000 ) {
+			s += String.fromCharCode.apply( null, bytes.subarray( i, i + 0x8000 ) );
+		}
+		return btoa( s );
+	}
+
+	customElements.define( 'doorman-ai-widget', Widget );
+	const mount = () => document.body.appendChild( document.createElement( 'doorman-ai-widget' ) );
+	if ( document.body ) { mount(); } else { document.addEventListener( 'DOMContentLoaded', mount ); }
+} )();

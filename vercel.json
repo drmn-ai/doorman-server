@@ -1,0 +1,33 @@
+{
+	"$schema": "https://openapi.vercel.sh/vercel.json",
+	"framework": null,
+	"installCommand": "npm ci",
+	"buildCommand": "npm run typecheck",
+	"outputDirectory": "public",
+	"functions": {
+		"api/index.ts": { "maxDuration": 60, "includeFiles": "public/assets/**" },
+		"api/maintain.ts": { "maxDuration": 300, "experimentalTriggers": [{ "type": "schedule/v1beta" }] }
+	},
+	"rewrites": [{ "source": "/((?!assets/).*)", "destination": "/api/index" }],
+	"headers": [
+		{
+			"source": "/assets/(.*)",
+			"has": [{ "type": "query", "key": "v" }],
+			"headers": [
+				{ "key": "Access-Control-Allow-Origin", "value": "*" },
+				{ "key": "Cache-Control", "value": "public, max-age=31536000, immutable" }
+			]
+		},
+		{
+			"source": "/assets/(.*)",
+			"missing": [{ "type": "query", "key": "v" }],
+			"headers": [
+				{ "key": "Access-Control-Allow-Origin", "value": "*" },
+				{ "key": "Cache-Control", "value": "public, max-age=3600" }
+			]
+		}
+	],
+	"schedules": {
+		"maintain": { "schedule": "17 10 * * *", "function": "api/maintain" }
+	}
+}

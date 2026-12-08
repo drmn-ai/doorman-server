@@ -1,1 +1,228 @@
-# doorman-server
+# Doorman.ai server
+
+Doorman.ai is an AI doorman for a website. People talk to it in chat and by voice. Personal agents talk to it over PACT, the Personal Agent Protocol, using `/.well-known/poppy.json`. A site may also publish MCP on its own host. This server does not serve MCP, and it does not depend on a site builder's private API path.
+
+One deployment can answer for several sites. Each site is an entry in [`src/sites.ts`](src/sites.ts), with its own subdomain. Rows are kept apart by site id. They share one database.
+
+The example entry uses `https://www.example.com/` and `agent.example.com`. Replace it before you deploy.
+
+Install guides: [drmn.ai/docs](https://drmn.ai/docs) and [doorman-install.md](https://drmn.ai/docs/doorman-install.md).
+
+## License
+
+No license has been chosen yet. This repository does not include a `LICENSE` file. Do not treat the code as under a default open-source license until one is added.
+
+## Architecture
+
+- **The site** stays on its own domain. A script tag at the end of `<body>` loads the widget from the agent host. There is no `embed.js` file to copy. The server generates it.
+- **This service** answers on the agent subdomain (`agent.example.com` in the example). It reads public pages from `{website}/sitemap.xml`, answers visitors and personal agents from those pages, and serves `/.well-known/poppy.json` on the agent host. `organization.domain` on that document is the agent host.
+- **Vercel** runs it. `vercel.json` builds with `npm ci` and `npm run typecheck`, serves `public/`, and sends every path except `/assets/*` to `api/index.ts` (60s). `api/maintain.ts` is a private scheduled function with no public URL. It runs at 10:17 UTC (`17 10 * * *`): recrawl, close conversations idle for a day, delete closed ones after 90 days, and drop expired cache rows.
+- **Postgres** holds sessions, conversations, pages, and rate-limit counters. The driver uses `prepare: false`, so a pooled URL works. Tables are created on the first request and by `npm run migrate`. There is no migrations directory. The schema is `SCHEMA` in `src/store.ts`.
+
+Chat calls an OpenAI-compatible `POST {base_url}/chat/completions`. The example site uses xAI (`https://api.x.ai/v1`, `grok-4.7`, `reasoning_effort: low`). Voice calls `POST {base_url}/realtime/client_secrets` and opens `wss://{host}/v1/realtime`. Another host works for chat when it speaks that chat API. Leave the voice settings unless that host implements the same voice API.
+
+The server does not capture leads, sign-ins, or orders. It gives information from public pages. It cannot book, sign up, or change accounts.
+
+## Quick start
+
+Needs Node.js 22.18 or newer.
+
+```sh
+git clone https://github.com/drmn-ai/doorman-server
+cd doorman-server
+npm ci
+npm run typecheck
+```
+
+`npm test` needs Postgres at `TEST_DATABASE_URL`. If that variable is unset, the default is `postgres://doorman:doorman@localhost:5432/doorman_test`. Do not point tests at a production database.
+
+`DOORMAN_PLUGIN_DIR` is optional. When it is unset, tests still pass. When it points at a checkout whose `assets/` folder contains `widget.js` and `mic-worklet.js`, those tests also check that `public/assets` matches that checkout.
+
+```sh
+npm run migrate   # needs DATABASE_URL or POSTGRES_URL
+npm test
+npm run dev       # DATABASE_URL, optional DOORMAN_DOMAIN, TLS_CERT, TLS_KEY
+```
+
+Copy [`.env.example`](.env.example) to `.env` for a local run. `.gitignore` ignores `.env*` and keeps `.env.example`.
+
+`DOORMAN_ALLOW_PRIVATE=1` is local only. It lets the crawler and other outbound fetches use loopback and private addresses. Never set it in production.
+
+`DOORMAN_AI_BASE_URL` points chat and voice at a stand-in base URL for a local test. Do not use the stand-in in production.
+
+Relative imports keep a `.ts` extension. Node 22.18 and later strip types and load those files as they are. `rewriteRelativeImportExtensions` in `tsconfig.json` is for the Vercel build, which compiles traced `.ts` files to `.js`. Do not remove it, and do not strip the `.ts` extensions from relative imports.
+
+## Configure the site
+
+Edit `src/sites.ts`. One site is one object in `SITES`. `website` is the origin the crawler reads, with a trailing slash. `origins` are the exact `Origin` values allowed to call `/v1/*` (scheme and host, no path, no trailing slash). A host that is not `domain` and not in `DOORMAN_ALIASES` gets HTTP 404. A call whose `Origin` is not in `origins` gets HTTP 403.
+
+Brand voice lives in that file (`instructions`, `assistant_name`, `text.title`, `text.greeting`, `description`), then you deploy. It is not an environment variable. Leave `instructions` empty for the default voice: a short, friendly assistant that answers only from the pages it was given.
+
+The crawler reads every URL in `{website}/sitemap.xml` on that same host. A sitemap index is followed one level, up to 20 child sitemaps, and at most 150 page URLs. If the sitemap is missing or not HTTP 200, the only page read is the `website` URL. It does not fetch `llms.txt`. Page text comes from the HTML (title, meta description, and the visible body), capped at 30,000 characters. Matching is keyword search.
+
+```sh
+npm run migrate
+npm run crawl -- example
+```
+
+Output looks like `example: 12 pages read`. A page that leaves the sitemap is deleted. A fetch that fails is kept.
+
+## Deploy on Vercel
+
+Use a new Vercel project for this doorman only. Framework **Other**. Root directory unchanged. Vercel Hobby is enough. `vercel.json` already sets the install command, the typecheck build, and `outputDirectory` to `public`.
+
+Give the project its **own** Neon or other Postgres database, connected only to this project. A Vercel team has one Neon install. Add a new database on that install. Do not point this project at a database another app already uses. Prefer the pooled connection string. Neon can set `DATABASE_URL` when the database is connected only to this project.
+
+Production environment variables (set in the dashboard or with `npx vercel env add`, never committed):
+
+| Name | Purpose |
+| --- | --- |
+| `DATABASE_URL` | Postgres URL for this project only. `POSTGRES_URL` is the fallback. |
+| `XAI_API_KEY` | Provider key named by `ai.api_key_env` in `src/sites.ts`. |
+| `VISITOR_SALT` | Long random secret. `openssl rand -hex 32`. |
+| `DOORMAN_ALIASES` | JSON of extra hosts to site id. Include the `*.vercel.app` host, for example `{"doorman-server.vercel.app":"example"}`. Use the real project host. |
+| `DOORMAN_POSITION` | One of the five positions below. Default `bottom-right`. |
+
+Do not set `DOORMAN_ALLOW_PRIVATE` on Vercel.
+
+```sh
+npx vercel link
+npx vercel deploy --prod
+```
+
+Redeploy after environment changes when the new process must see them.
+
+Another host works only if it runs Node.js 22.18 or newer, serves HTTPS, sets the same variables, and can run `npm run crawl` on a schedule. There is no Dockerfile. `npm run dev` is the Node server.
+
+## Agent subdomain and DNS
+
+Add the agent hostname on the Vercel project **first**. Copy the DNS target the project shows. Only then create the DNS record.
+
+For a subdomain, that record is a CNAME to the target Vercel shows. Wait until the project says the configuration is valid and the certificate is issued. A CNAME created while the domain is missing on the project fails TLS.
+
+Dashboard: Project, Settings, Domains, add `agent.example.com`. Or, after `vercel link`:
+
+```sh
+npx vercel domains add agent.example.com PROJECT
+```
+
+`PROJECT` is the name from `npx vercel project ls`. That connects a hostname you already own. It does not buy a domain.
+
+## Embed
+
+On every page, at the end of `<body>`:
+
+```html
+<script src="https://agent.example.com/embed.js" defer></script>
+```
+
+`embed.js` is sent with `Cache-Control: public, max-age=0, must-revalidate`. It sets `window.DoormanAi` and loads `/assets/widget.js` and `/assets/mic-worklet.js` with `?v=` set to a 12-character hash of that file (or a short git SHA, or the package version, if the file cannot be read). Versioned asset URLs are cached for a year. Unversioned `/assets/*` responses are cached for an hour.
+
+`data-position` on the script tag overrides `DOORMAN_POSITION` when it is one of these five values. Anything else is treated as `bottom-right`.
+
+| Value | Place |
+| --- | --- |
+| `bottom-right` | 20px from the right and the bottom (default) |
+| `bottom-left` | 20px from the left and the bottom |
+| `bottom-center` | centered along the bottom |
+| `middle-right` | 20px from the right, vertically centered |
+| `middle-left` | 20px from the left, vertically centered |
+
+On viewports 520px wide or narrower, `middle-right` and `middle-left` drop to the bottom so the button stays on screen.
+
+```html
+<script src="https://agent.example.com/embed.js" data-position="bottom-left" defer></script>
+```
+
+The widget only calls back from origins listed in `origins`.
+
+## poppy.json
+
+The agent host generates its own document at `https://agent.example.com/.well-known/poppy.json`. Do not hand-write that one. `organization.domain` is the agent host. `endpoint` is `https://agent.example.com/v1/conversations`. `auth` is `{ "disabled": true }`. If `agents` is false in the site config, that URL returns 404. `logo_uri` is included only when the site config sets an https URL. The response is cached for 5 minutes and allows any origin.
+
+```json
+{
+  "protocol_version": "1.0",
+  "organization": {
+    "name": "Example",
+    "domain": "agent.example.com"
+  },
+  "auth": { "disabled": true },
+  "agent": {
+    "protocols": [
+      {
+        "type": "poppy",
+        "endpoint": "https://agent.example.com/v1/conversations",
+        "description": "Questions about Example. It gives information only and cannot book, sign up, or change anything."
+      }
+    ]
+  }
+}
+```
+
+On the main site, publish a document at `/.well-known/poppy.json` only when you control that path. `organization.domain` there is the host that serves the file. `endpoint` still points at the agent host. If the site host already serves that path, leave the existing file. Do not add a cross-host redirect. Since 16 October 2026 a cross-host redirect of this document describes the target host, not the site the visitor typed.
+
+Personal Agent routes on the agent host:
+
+- `POST /v1/conversations`
+- `POST /v1/conversations/:id/messages`
+- `GET /v1/conversations/:id/events`
+- `POST /v1/conversations/:id/handoff`
+- `POST /v1/conversations/:id/handoff/cancel`
+- `POST /v1/conversations/:id/close`
+
+Unknown ids return 404 `conversation_not_found`. Other methods on the collection return 405.
+
+`GET /` returns plain text: `Doorman.ai answers here for Example.`
+
+## Rate limiting
+
+The app's own caps are per site, in `src/sites.ts` and `src/app.ts`:
+
+- Chat: 20 messages per 5 minutes per visitor, then HTTP 429 with `{"message":"You're sending messages quickly. Please wait a few minutes."}`.
+- Voice: 4 sessions per 10 minutes per visitor, and 40 sessions per day, 5 minutes each, then HTTP 429.
+- Search: 40 requests per 10 minutes per visitor, then HTTP 429 with `{"message":"Too many searches."}`. `/v1/search` only answers when `voice` is true.
+- Replies: 500 per day across chat and personal agents. Past that, the HTTP status is still 200 and the reply is `The assistant has answered as many questions as it can today. Please try again tomorrow, or use the contact page.`
+- Personal agents: 300 requests per minute.
+
+A visitor bucket is an HMAC of the IP with `VISITOR_SALT`. The IP is not stored.
+
+Put a Vercel Firewall rule on this project as well. It is not a file in this repo. Recommended rule: **30 requests per minute per IP**, path prefix `/v1`, exceeded action HTTP 429. `/embed.js`, `/.well-known/poppy.json`, and `/assets/*` stay outside the rule.
+
+```sh
+npx vercel firewall rules add "Doorman /v1 per IP" \
+  --condition '{"type":"path","op":"pre","value":"/v1"}' \
+  --action rate_limit \
+  --rate-limit-window 60 \
+  --rate-limit-requests 30 \
+  --rate-limit-keys ip \
+  --rate-limit-action rate_limit \
+  --yes
+npx vercel firewall diff
+npx vercel firewall publish --yes
+```
+
+Counters are per Vercel region, so the worldwide total can be higher than 30. If the plan cannot add the rule, keep the in-app caps.
+
+## Verify
+
+Replace the hosts.
+
+```sh
+curl -sI https://agent.example.com/embed.js
+curl -sI https://agent.example.com/.well-known/poppy.json
+curl -sI https://www.example.com/.well-known/poppy.json
+curl -s https://agent.example.com/v1/chat \
+  -H 'Origin: https://www.example.com' \
+  -H 'Content-Type: application/json' \
+  -d '{"messages":[{"role":"user","content":"What do you offer?"}]}'
+```
+
+Expect:
+
+- `embed.js`: HTTP 200, `content-type` contains `javascript`, `cache-control` contains `must-revalidate`.
+- Agent `poppy.json`: HTTP 200, `protocol_version` `1.0`, `organization.domain` is the agent host, `endpoint` is `https://agent.example.com/v1/conversations`.
+- Main-site `poppy.json`: HTTP 200 when you published that file. Skip the check when you left an existing file in place.
+- Chat: HTTP 200 and a JSON `reply` string. The first reply can be the unavailable sentence if the crawl has not finished or the key is missing. A 403 means `Origin` is not in `origins`.
+
+Do not call `/v1/voice/session` in a loop, and do not print a voice token. A voice token lasts about 120 seconds.
