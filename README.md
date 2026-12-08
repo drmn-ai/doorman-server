@@ -10,7 +10,7 @@ Install guides: [drmn.ai/docs](https://drmn.ai/docs) and [doorman-install.md](ht
 
 ## License
 
-No license has been chosen yet. This repository does not include a `LICENSE` file. Do not treat the code as under a default open-source license until one is added.
+Apache License 2.0. See [LICENSE](LICENSE). Copyright 2026 Arnaud C. Budkiewicz.
 
 ## Architecture
 
