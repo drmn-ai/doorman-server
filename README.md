@@ -48,7 +48,7 @@ Copy [`.env.example`](.env.example) to `.env` for a local run. `.gitignore` igno
 
 `DOORMAN_ALLOW_PRIVATE=1` is local only. It lets the crawler and other outbound fetches use loopback and private addresses. Never set it in production.
 
-`DOORMAN_AI_BASE_URL` points chat and voice at a stand-in base URL for a local test. Do not use the stand-in in production.
+`DOORMAN_AI_BASE_URL` points chat and voice at a stand-in base URL for a local test. It must use `https://` unless `DOORMAN_ALLOW_PRIVATE=1` is set. Do not use the stand-in in production.
 
 Relative imports keep a `.ts` extension. Node 22.18 and later strip types and load those files as they are. `rewriteRelativeImportExtensions` in `tsconfig.json` is for the Vercel build, which compiles traced `.ts` files to `.js`. Do not remove it, and do not strip the `.ts` extensions from relative imports.
 
@@ -72,7 +72,7 @@ Set `DOORMAN_SITES` to a JSON array with one object per site. The fields are `Si
 
 - `id` keeps the site's rows apart: `a-z`, `0-9` and `-` only. Keep it the same once the site is live, or its conversations and pages stay under the old id.
 - `domain` is the agent host, with no scheme or path.
-- `website` is the origin the crawler reads, with a trailing slash.
+- `website` is the origin the crawler reads, with a trailing slash. It must use `https://`, like `origins` and `ai.base_url`; `http://` is accepted only with `DOORMAN_ALLOW_PRIVATE=1`, for a local run.
 - `origins` are the exact `Origin` values allowed to call `/v1/*` (scheme and host, no path, no trailing slash). The default is the origin of `website` alone.
 - Brand voice: `instructions`, `assistant_name`, `description`, `text.title`, `text.greeting`. Leave `instructions` out for the default voice: a short, friendly assistant that answers only from the pages it was given.
 - `ai`, `limits` and `text` take only the fields you change. The rest keep the defaults in `src/sites.ts` (xAI `grok-4.7`, voice `eve`, key in `XAI_API_KEY`, 500 replies a day).

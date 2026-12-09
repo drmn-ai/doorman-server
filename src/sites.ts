@@ -109,11 +109,13 @@ function isObject(value: unknown): value is Json {
  * field takes the default below; `ai`, `limits` and `text` may set just the fields they change.
  * Unset or blank, it returns the example site. Anything that can't be used throws, naming the site
  * and the field, so a mistake shows up in the logs instead of a site quietly answering wrong.
+ * `website`, `origins` and `ai.base_url` must use https://; http:// is accepted only for a local
+ * run with DOORMAN_ALLOW_PRIVATE=1, the same rule the crawler follows.
  *
  *     [{"id":"acme","domain":"agent.acme.com","website":"https://www.acme.com/","name":"Acme",
  *       "origins":["https://www.acme.com","https://acme.com"],"instructions":"Answer for Acme."}]
  */
-export function sitesFromEnv(raw: string | undefined): SiteConfig[] {
+export function sitesFromEnv(raw: string | undefined, allowHttp = localHttpAllowed()): SiteConfig[] {
 	if (raw === undefined || raw.trim() === '') {
 		return [EXAMPLE];
 	}
@@ -127,7 +129,7 @@ export function sitesFromEnv(raw: string | undefined): SiteConfig[] {
 	if (list.length === 0) {
 		throw new Error('DOORMAN_SITES lists no sites.');
 	}
-	const sites = list.map((item, i) => siteFromInput(item, i));
+	const sites = list.map((item, i) => siteFromInput(item, i, allowHttp));
 	for (const key of ['id', 'domain'] as const) {
 		const seen = new Set<string>();
 		for (const site of sites) {
@@ -140,7 +142,29 @@ export function sitesFromEnv(raw: string | undefined): SiteConfig[] {
 	return sites;
 }
 
-function siteFromInput(item: unknown, index: number): SiteConfig {
+/** True only for a local run: DOORMAN_ALLOW_PRIVATE=1 also lets the crawler fetch http:// pages. */
+export function localHttpAllowed(): boolean {
+	return process.env.DOORMAN_ALLOW_PRIVATE === '1';
+}
+
+/**
+ * Checks an address the service sends to: https:// always, http:// only when `allowHttp` is set.
+ * Returns a reason when it can't be used, or null.
+ */
+export function insecureUrl(value: string, allowHttp: boolean): string | null {
+	let url: URL;
+	try {
+		url = new URL(value);
+	} catch {
+		return 'must be a full address that starts with https://';
+	}
+	if (url.protocol === 'https:' || (allowHttp && url.protocol === 'http:')) {
+		return null;
+	}
+	return allowHttp ? 'must start with https:// or http://' : 'must start with https:// (http:// only with DOORMAN_ALLOW_PRIVATE=1, for a local run)';
+}
+
+function siteFromInput(item: unknown, index: number, allowHttp: boolean): SiteConfig {
 	if (!isObject(item)) {
 		throw new Error(`DOORMAN_SITES: site ${index + 1} is not an object.`);
 	}
@@ -176,8 +200,9 @@ function siteFromInput(item: unknown, index: number): SiteConfig {
 	} catch {
 		return fail('website', 'must be a full address such as https://www.example.com/');
 	}
-	if (site.protocol !== 'https:' && site.protocol !== 'http:') {
-		fail('website', 'must start with https://');
+	const insecureSite = insecureUrl(website, allowHttp);
+	if (insecureSite !== null) {
+		fail('website', insecureSite);
 	}
 	const name = str('name', input.name);
 	if (name.trim() === '') {
@@ -199,6 +224,10 @@ function siteFromInput(item: unknown, index: number): SiteConfig {
 			if (parsed === null || parsed.origin !== origin) {
 				fail('origins', `has "${origin}", which isn't a scheme and host alone, such as https://www.example.com`);
 			}
+			const insecureOrigin = insecureUrl(origin, allowHttp);
+			if (insecureOrigin !== null) {
+				fail('origins', `has "${origin}", which ${insecureOrigin}`);
+			}
 		}
 	}
 	const ai = group('ai', input.ai);
@@ -207,6 +236,11 @@ function siteFromInput(item: unknown, index: number): SiteConfig {
 	const color = str('color', input.color, EXAMPLE.color);
 	if (!/^#[0-9a-fA-F]{6}$/.test(color)) {
 		fail('color', 'must be a hex color such as #1f2937');
+	}
+	const baseUrl = str('ai.base_url', ai.base_url, EXAMPLE.ai.base_url);
+	const insecureBase = insecureUrl(baseUrl, allowHttp);
+	if (insecureBase !== null) {
+		fail('ai.base_url', insecureBase);
 	}
 	const logo = input.logo_uri === undefined ? undefined : str('logo_uri', input.logo_uri);
 
@@ -225,7 +259,7 @@ function siteFromInput(item: unknown, index: number): SiteConfig {
 		agents: bool('agents', input.agents, true),
 		color,
 		ai: {
-			base_url: str('ai.base_url', ai.base_url, EXAMPLE.ai.base_url),
+			base_url: baseUrl,
 			model: str('ai.model', ai.model, EXAMPLE.ai.model),
 			voice_model: str('ai.voice_model', ai.voice_model, EXAMPLE.ai.voice_model),
 			voice_name: str('ai.voice_name', ai.voice_name, EXAMPLE.ai.voice_name),
