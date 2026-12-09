@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { SITES, siteForHost, sitesFromEnv } from '../src/sites.ts';
+import { insecureUrl, SITES, siteForHost, sitesFromEnv } from '../src/sites.ts';
 
 const MINIMAL = { id: 'acme', domain: 'agent.acme.test', website: 'https://www.acme.test/', name: 'Acme' };
 
@@ -82,4 +82,24 @@ test('a mistake throws and names the site and the field', () => {
 		const raw = typeof value === 'string' ? value : JSON.stringify(value);
 		assert.throws(() => sitesFromEnv(raw), error, raw);
 	}
+});
+
+test('website, origins and ai.base_url need https unless a local run allows http', () => {
+	const httpSite = { ...MINIMAL, website: 'http://www.acme.test/' };
+	const httpOrigin = { ...MINIMAL, origins: ['https://www.acme.test', 'http://acme.test'] };
+	const httpBase = { ...MINIMAL, ai: { base_url: 'http://ai.acme.test/v1' } };
+	const ftpSite = { ...MINIMAL, website: 'ftp://www.acme.test/' };
+	assert.throws(() => sitesFromEnv(JSON.stringify([httpSite]), false), /site "acme": website must start with https:\/\//);
+	assert.throws(() => sitesFromEnv(JSON.stringify([httpOrigin]), false), /origins has "http:\/\/acme.test", which must start with https:\/\//);
+	assert.throws(() => sitesFromEnv(JSON.stringify([httpBase]), false), /ai.base_url must start with https:\/\//);
+	assert.throws(() => sitesFromEnv(JSON.stringify([ftpSite]), true), /website must start with https:\/\/ or http:\/\//);
+
+	const [site] = sitesFromEnv(JSON.stringify([{ ...httpSite, ai: { base_url: 'http://127.0.0.1:9999/v1' } }]), true);
+	assert.deepEqual(site.origins, ['http://www.acme.test'], 'a local run may use http');
+	assert.equal(site.ai.base_url, 'http://127.0.0.1:9999/v1');
+
+	assert.equal(insecureUrl('https://api.x.ai/v1', false), null);
+	assert.match(insecureUrl('http://127.0.0.1:9999/v1', false) ?? '', /DOORMAN_ALLOW_PRIVATE=1/);
+	assert.equal(insecureUrl('http://127.0.0.1:9999/v1', true), null);
+	assert.match(insecureUrl('not a url', true) ?? '', /full address/);
 });

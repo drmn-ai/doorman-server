@@ -8,7 +8,7 @@ import { createServer as createHttps } from 'node:https';
 import { readFileSync } from 'node:fs';
 import { ASSET_CACHE, createApp, VERSIONED_ASSET_CACHE } from './app.ts';
 import { connect, DbCache, migrate, PgDb } from './store.ts';
-import { SITES, type SiteConfig } from './sites.ts';
+import { insecureUrl, localHttpAllowed, SITES, type SiteConfig } from './sites.ts';
 
 const sql = connect();
 const db = new PgDb(sql);
@@ -16,6 +16,12 @@ await migrate(db);
 
 const domain = process.env.DOORMAN_DOMAIN ?? '';
 const aiBase = process.env.DOORMAN_AI_BASE_URL ?? ''; // A local stand-in for the AI provider, for testing.
+if (aiBase !== '') {
+	const insecure = insecureUrl(aiBase, localHttpAllowed());
+	if (insecure !== null) {
+		throw new Error(`DOORMAN_AI_BASE_URL ${insecure}. It receives the provider key.`);
+	}
+}
 const sites: SiteConfig[] = SITES.map((s, i) => ({
 	...s,
 	...(i === 0 && domain !== '' ? { domain, origins: [...s.origins, `https://${domain}`] } : {}),
