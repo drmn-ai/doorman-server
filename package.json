@@ -10,6 +10,7 @@
   },
   "scripts": {
     "dev": "node --env-file-if-exists=.env src/server.ts",
+    "setup": "node --env-file-if-exists=.env scripts/setup.ts",
     "crawl": "node --env-file-if-exists=.env scripts/crawl.ts",
     "migrate": "node --env-file-if-exists=.env scripts/migrate.ts",
     "sync-assets": "node scripts/sync-assets.ts",
