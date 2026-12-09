@@ -111,6 +111,13 @@ test('--check reports a good value, a bad one, and an empty one', () => {
 	r = run(['--check', '-'], good);
 	assert.equal(r.code, 0, r.out);
 
+	// Leading spaces put the two bytes of "é" on either side of the 64 KiB pipe chunk boundary.
+	const accented = JSON.stringify([{ id: 'cafe', domain: 'agent.cafe.example', website: 'https://café.example/', name: 'Café' }]);
+	const padding = 65536 - Buffer.byteLength(accented.slice(0, accented.indexOf('é'))) - 1;
+	r = run(['--check', '-'], ' '.repeat(padding) + accented);
+	assert.equal(r.code, 0, r.out);
+	assert.match(r.out, /Café/);
+
 	r = run(['--check'], '', { DOORMAN_SITES: good.replace('https://acme', 'http://acme') });
 	assert.equal(r.code, 1);
 	assert.match(r.out, /site "acme": website must start with https:\/\//);

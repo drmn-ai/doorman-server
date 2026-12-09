@@ -247,6 +247,8 @@ function prompter(): Prompter {
 }
 
 async function readStdin(): Promise<string> {
+	// Decode as one stream, so a character split across two chunks stays whole.
+	process.stdin.setEncoding('utf8');
 	let text = '';
 	for await (const chunk of process.stdin) {
 		text += chunk;

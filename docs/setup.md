@@ -33,7 +33,7 @@ It asks a few questions, checks each answer with the same rules the server uses 
 | Website address | The site the assistant reads and answers from. `https://` is added when you leave it out. | `acme-coffee.example` |
 | Agent address | A subdomain of your site that will point at this server. It serves the widget and the Personal Agent Protocol. | `agent.acme-coffee.example` |
 | Site id | A short name that keeps this site's data apart: `a-z`, `0-9` and `-`. Don't change it once the site is live, or its conversations stay under the old id. | `acme-coffee` |
-| Widget allowed on | The addresses of the pages that may show the widget, scheme and host only. The suggestion covers your site with and without `www.`. | `https://acme-coffee.example https://www.acme-coffee.example` |
+| Widget allowed on | The addresses of the pages that may show the widget, scheme and host only. For `acme-coffee.example` or `www.acme-coffee.example`, the suggestion covers both; for another subdomain, such as `shop.acme-coffee.example`, it suggests that host alone. List every host where the widget appears, and only hosts you run: a page on any other host gets HTTP 403. | `https://acme-coffee.example https://www.acme-coffee.example` |
 | Greeting | The first line visitors see. | `Hi! Ask me anything about Acme Coffee.` |
 | Instructions | Optional, one line: how the assistant should speak. Leave it blank for the default: short, friendly, and answering only from your pages. | `Answer warmly, in a few sentences.` |
 | Offer voice as well as chat? | Voice uses the same key and adds a microphone button. | `Y` |
@@ -140,7 +140,9 @@ Open your website: the button appears in the corner. If it doesn't, or chat answ
 
 ## Change something later
 
-Run `npm run setup` again and replace `DOORMAN_SITES` with the new value, or edit the JSON in Vercel and check it with `npm run setup -- --check`. Keep each site's id the same. Then redeploy.
+The simplest way is to edit the JSON in Vercel, then copy the edited value and check it before you save, by passing it to the check: `npm run setup -- --check '<value>'`, or `pbpaste | npm run setup -- --check -`. Without a value, `--check` reads your local `.env`, not Vercel. Keep each site's id the same. Then redeploy.
+
+You can also run `npm run setup` again, but it writes a new value from its answers alone. If you added fields by hand, such as `ai`, `limits`, `chat` or `agents`, copy them into the new value before you replace the old one, or they go back to their defaults.
 
 The form covers the common settings. Every field a site can have, such as the AI model, the daily limits and the widget's texts and color, is listed in [Configure the site](../README.md#configure-the-site) and in `SiteConfig` in [`src/sites.ts`](../src/sites.ts). Add them to the JSON by hand; `--check` tells you whether the result is valid.
 
