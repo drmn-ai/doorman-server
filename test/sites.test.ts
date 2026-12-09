@@ -1,0 +1,85 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { SITES, siteForHost, sitesFromEnv } from '../src/sites.ts';
+
+const MINIMAL = { id: 'acme', domain: 'agent.acme.test', website: 'https://www.acme.test/', name: 'Acme' };
+
+test('without DOORMAN_SITES the example site is served', () => {
+	for (const raw of [undefined, '', '   ']) {
+		const sites = sitesFromEnv(raw);
+		assert.equal(sites.length, 1);
+		assert.equal(sites[0].id, 'example');
+		assert.equal(sites[0].domain, 'agent.example.com');
+	}
+	assert.equal(SITES[0].id, 'example', 'the test run sets no DOORMAN_SITES');
+});
+
+test('a site needs only id, domain, website and name; the rest takes the defaults', () => {
+	const [site] = sitesFromEnv(JSON.stringify([MINIMAL]));
+	assert.equal(site.id, 'acme');
+	assert.deepEqual(site.origins, ['https://www.acme.test']);
+	assert.equal(site.description, 'Questions about Acme. It gives information only and cannot book, sign up, or change anything.');
+	assert.equal(site.instructions, '');
+	assert.equal(site.chat && site.voice && site.agents, true);
+	assert.equal(site.ai.model, 'grok-4.7');
+	assert.equal(site.ai.api_key_env, 'XAI_API_KEY');
+	assert.equal(site.limits.daily_replies, 500);
+	assert.equal(site.text.title, 'Acme assistant');
+	assert.equal(site.text.greeting, 'Hi! Ask me anything about Acme.');
+	assert.equal('logo_uri' in site, false);
+});
+
+test('one object alone works, and nested groups change only the fields they set', () => {
+	const [site] = sitesFromEnv(JSON.stringify({
+		...MINIMAL,
+		domain: 'Agent.Acme.Test',
+		origins: ['https://www.acme.test', 'https://acme.test'],
+		instructions: 'Speak about Acme in the third person.',
+		voice: false,
+		ai: { voice_name: 'ara' },
+		limits: { daily_replies: 200 },
+		text: { greeting: 'Hello from Acme!' },
+	}));
+	assert.equal(site.domain, 'agent.acme.test', 'hosts are matched in lower case');
+	assert.deepEqual(site.origins, ['https://www.acme.test', 'https://acme.test']);
+	assert.equal(site.instructions, 'Speak about Acme in the third person.');
+	assert.equal(site.voice, false);
+	assert.equal(site.ai.voice_name, 'ara');
+	assert.equal(site.ai.model, 'grok-4.7');
+	assert.equal(site.limits.daily_replies, 200);
+	assert.equal(site.limits.daily_voice, 40);
+	assert.equal(site.text.greeting, 'Hello from Acme!');
+	assert.equal(site.text.title, 'Acme assistant');
+	assert.equal(siteForHost([site], 'AGENT.acme.test')?.id, 'acme');
+});
+
+test('several sites are kept apart', () => {
+	const sites = sitesFromEnv(JSON.stringify([MINIMAL, { ...MINIMAL, id: 'other', domain: 'agent.other.test', name: 'Other' }]));
+	assert.deepEqual(sites.map((s) => s.id), ['acme', 'other']);
+	assert.equal(siteForHost(sites, 'agent.other.test')?.name, 'Other');
+});
+
+test('a mistake throws and names the site and the field', () => {
+	const cases: [unknown, RegExp][] = [
+		['{not json', /not valid JSON/],
+		[[], /lists no sites/],
+		[['acme'], /site 1 is not an object/],
+		[[{ ...MINIMAL, id: undefined }], /site 1: id is required/],
+		[[{ ...MINIMAL, id: 'Acme Co' }], /site "Acme Co": id may only use/],
+		[[{ ...MINIMAL, name: undefined }], /site "acme": name is required/],
+		[[{ ...MINIMAL, domain: 'https://agent.acme.test/' }], /domain must be a host name/],
+		[[{ ...MINIMAL, website: 'www.acme.test' }], /website must be a full address/],
+		[[{ ...MINIMAL, origins: ['https://www.acme.test/'] }], /origins has "https:\/\/www.acme.test\/"/],
+		[[{ ...MINIMAL, origins: 'https://www.acme.test' }], /origins must be a list/],
+		[[{ ...MINIMAL, voice: 'yes' }], /voice must be true or false/],
+		[[{ ...MINIMAL, limits: { daily_replies: 0 } }], /limits.daily_replies must be a whole number/],
+		[[{ ...MINIMAL, ai: 'grok' }], /ai must be an object/],
+		[[{ ...MINIMAL, color: 'navy' }], /color must be a hex color/],
+		[[MINIMAL, { ...MINIMAL, domain: 'agent.two.test' }], /two sites have the id "acme"/],
+		[[MINIMAL, { ...MINIMAL, id: 'two' }], /two sites have the domain "agent.acme.test"/],
+	];
+	for (const [value, error] of cases) {
+		const raw = typeof value === 'string' ? value : JSON.stringify(value);
+		assert.throws(() => sitesFromEnv(raw), error, raw);
+	}
+});

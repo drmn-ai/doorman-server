@@ -1,8 +1,11 @@
 /**
  * The sites this service answers for. Each site gets its own host (a subdomain the site's owner
- * points here), its own Sessions and conversations, and its own settings. Replace the example
- * below with the real site. Secrets such as the AI provider's key come from environment
- * variables, never from this file.
+ * points here), its own Sessions and conversations, and its own settings.
+ *
+ * A deployment lists its sites in the DOORMAN_SITES environment variable, as JSON (see
+ * `sitesFromEnv`), so a real site's details stay in the hosting project and out of this public
+ * repository. Without DOORMAN_SITES, the service answers for the example site below. Secrets such as
+ * the AI provider's key come from their own environment variables, never from DOORMAN_SITES.
  */
 
 export interface SiteConfig {
@@ -50,8 +53,8 @@ export interface SiteConfig {
 	};
 }
 
-/** Sample site. Replace every host, name, and sentence before deploying. */
-const SITE: SiteConfig = {
+/** Sample site, used when DOORMAN_SITES is unset. A real deployment lists its own sites there. */
+const EXAMPLE: SiteConfig = {
 	id: 'example',
 	domain: 'agent.example.com',
 	website: 'https://www.example.com/',
@@ -87,7 +90,165 @@ const SITE: SiteConfig = {
 	},
 };
 
-export const SITES: SiteConfig[] = [SITE];
+/** A site as written in DOORMAN_SITES: `id`, `domain`, `website` and `name` are required, the rest is optional. */
+type SiteInput = Partial<Omit<SiteConfig, 'ai' | 'limits' | 'text'>> & {
+	ai?: Partial<SiteConfig['ai']>;
+	limits?: Partial<SiteConfig['limits']>;
+	text?: Partial<SiteConfig['text']>;
+};
+
+type Json = Record<string, unknown>;
+
+function isObject(value: unknown): value is Json {
+	return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/**
+ * Reads the sites from DOORMAN_SITES: a JSON array of site objects (one object alone also works),
+ * in the shape of `SiteConfig`. Only `id`, `domain`, `website` and `name` are required. A missing
+ * field takes the default below; `ai`, `limits` and `text` may set just the fields they change.
+ * Unset or blank, it returns the example site. Anything that can't be used throws, naming the site
+ * and the field, so a mistake shows up in the logs instead of a site quietly answering wrong.
+ *
+ *     [{"id":"acme","domain":"agent.acme.com","website":"https://www.acme.com/","name":"Acme",
+ *       "origins":["https://www.acme.com","https://acme.com"],"instructions":"Answer for Acme."}]
+ */
+export function sitesFromEnv(raw: string | undefined): SiteConfig[] {
+	if (raw === undefined || raw.trim() === '') {
+		return [EXAMPLE];
+	}
+	let value: unknown;
+	try {
+		value = JSON.parse(raw);
+	} catch (e) {
+		throw new Error(`DOORMAN_SITES is not valid JSON: ${(e as Error).message}`);
+	}
+	const list = Array.isArray(value) ? value : [value];
+	if (list.length === 0) {
+		throw new Error('DOORMAN_SITES lists no sites.');
+	}
+	const sites = list.map((item, i) => siteFromInput(item, i));
+	for (const key of ['id', 'domain'] as const) {
+		const seen = new Set<string>();
+		for (const site of sites) {
+			if (seen.has(site[key])) {
+				throw new Error(`DOORMAN_SITES: two sites have the ${key} "${site[key]}".`);
+			}
+			seen.add(site[key]);
+		}
+	}
+	return sites;
+}
+
+function siteFromInput(item: unknown, index: number): SiteConfig {
+	if (!isObject(item)) {
+		throw new Error(`DOORMAN_SITES: site ${index + 1} is not an object.`);
+	}
+	const label = typeof item.id === 'string' && item.id !== '' ? `site "${item.id}"` : `site ${index + 1}`;
+	const fail = (field: string, why: string): never => {
+		throw new Error(`DOORMAN_SITES: ${label}: ${field} ${why}.`);
+	};
+	const input = item as SiteInput & Json;
+	const str = (field: string, value: unknown, fallback?: string): string => {
+		if (value === undefined && fallback !== undefined) {
+			return fallback;
+		}
+		return typeof value === 'string' ? value : fail(field, fallback === undefined ? 'is required and must be text' : 'must be text');
+	};
+	const bool = (field: string, value: unknown, fallback: boolean): boolean =>
+		value === undefined ? fallback : typeof value === 'boolean' ? value : fail(field, 'must be true or false');
+	const count = (field: string, value: unknown, fallback: number): number =>
+		value === undefined ? fallback : Number.isInteger(value) && (value as number) > 0 ? (value as number) : fail(field, 'must be a whole number above 0');
+	const group = (field: string, value: unknown): Json => (value === undefined ? {} : isObject(value) ? value : fail(field, 'must be an object'));
+
+	const id = str('id', input.id);
+	if (!/^[a-z0-9-]+$/.test(id)) {
+		fail('id', 'may only use a-z, 0-9 and -');
+	}
+	const domain = str('domain', input.domain).toLowerCase();
+	if (!/^[a-z0-9.-]+(:\d+)?$/.test(domain) || !domain.includes('.')) {
+		fail('domain', 'must be a host name such as agent.example.com, with no scheme or path');
+	}
+	const website = str('website', input.website);
+	let site: URL;
+	try {
+		site = new URL(website);
+	} catch {
+		return fail('website', 'must be a full address such as https://www.example.com/');
+	}
+	if (site.protocol !== 'https:' && site.protocol !== 'http:') {
+		fail('website', 'must start with https://');
+	}
+	const name = str('name', input.name);
+	if (name.trim() === '') {
+		fail('name', 'must not be empty');
+	}
+	let origins = [site.origin];
+	if (input.origins !== undefined) {
+		if (!Array.isArray(input.origins) || input.origins.some((o) => typeof o !== 'string')) {
+			fail('origins', 'must be a list of addresses');
+		}
+		origins = input.origins as string[];
+		for (const origin of origins) {
+			let parsed: URL | null = null;
+			try {
+				parsed = new URL(origin);
+			} catch {
+				// Reported below.
+			}
+			if (parsed === null || parsed.origin !== origin) {
+				fail('origins', `has "${origin}", which isn't a scheme and host alone, such as https://www.example.com`);
+			}
+		}
+	}
+	const ai = group('ai', input.ai);
+	const limits = group('limits', input.limits);
+	const text = group('text', input.text);
+	const color = str('color', input.color, EXAMPLE.color);
+	if (!/^#[0-9a-fA-F]{6}$/.test(color)) {
+		fail('color', 'must be a hex color such as #1f2937');
+	}
+	const logo = input.logo_uri === undefined ? undefined : str('logo_uri', input.logo_uri);
+
+	return {
+		id,
+		domain,
+		website,
+		origins,
+		name,
+		description: str('description', input.description, `Questions about ${name}. It gives information only and cannot book, sign up, or change anything.`),
+		...(logo !== undefined ? { logo_uri: logo } : {}),
+		assistant_name: str('assistant_name', input.assistant_name, ''),
+		instructions: str('instructions', input.instructions, ''),
+		chat: bool('chat', input.chat, true),
+		voice: bool('voice', input.voice, true),
+		agents: bool('agents', input.agents, true),
+		color,
+		ai: {
+			base_url: str('ai.base_url', ai.base_url, EXAMPLE.ai.base_url),
+			model: str('ai.model', ai.model, EXAMPLE.ai.model),
+			voice_model: str('ai.voice_model', ai.voice_model, EXAMPLE.ai.voice_model),
+			voice_name: str('ai.voice_name', ai.voice_name, EXAMPLE.ai.voice_name),
+			api_key_env: str('ai.api_key_env', ai.api_key_env, EXAMPLE.ai.api_key_env),
+		},
+		limits: {
+			daily_replies: count('limits.daily_replies', limits.daily_replies, EXAMPLE.limits.daily_replies),
+			daily_voice: count('limits.daily_voice', limits.daily_voice, EXAMPLE.limits.daily_voice),
+			voice_minutes: count('limits.voice_minutes', limits.voice_minutes, EXAMPLE.limits.voice_minutes),
+			max_reply_tokens: count('limits.max_reply_tokens', limits.max_reply_tokens, EXAMPLE.limits.max_reply_tokens),
+			agent_rate: count('limits.agent_rate', limits.agent_rate, EXAMPLE.limits.agent_rate),
+		},
+		text: {
+			title: str('text.title', text.title, `${name} assistant`),
+			subtitle: str('text.subtitle', text.subtitle, EXAMPLE.text.subtitle),
+			greeting: str('text.greeting', text.greeting, `Hi! Ask me anything about ${name}.`),
+			no_person: str('text.no_person', text.no_person, EXAMPLE.text.no_person),
+			unavailable: str('text.unavailable', text.unavailable, EXAMPLE.text.unavailable),
+		},
+	};
+}
+
+export const SITES: SiteConfig[] = sitesFromEnv(process.env.DOORMAN_SITES);
 
 export function siteForHost(sites: SiteConfig[], host: string): SiteConfig | null {
 	const h = host.toLowerCase();

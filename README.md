@@ -2,9 +2,9 @@
 
 Doorman.ai is an AI doorman for a website. People talk to it in chat and by voice. Personal agents talk to it over PACT, the Personal Agent Protocol, using `/.well-known/poppy.json`. A site may also publish MCP on its own host. This server does not serve MCP, and it does not depend on a site builder's private API path.
 
-One deployment can answer for several sites. Each site is an entry in [`src/sites.ts`](src/sites.ts), with its own subdomain. Rows are kept apart by site id. They share one database.
+One deployment can answer for several sites. You list them in the `DOORMAN_SITES` environment variable, each with its own subdomain, so a real site's details live in your hosting project and not in this repository. Rows are kept apart by site id. They share one database.
 
-The example entry uses `https://www.example.com/` and `agent.example.com`. Replace it before you deploy.
+Without `DOORMAN_SITES`, the server answers for an example site on `agent.example.com` (`https://www.example.com/`). Set `DOORMAN_SITES` before you deploy.
 
 Install guides: [drmn.ai/docs](https://drmn.ai/docs) and [doorman-install.md](https://drmn.ai/docs/doorman-install.md).
 
@@ -54,9 +54,32 @@ Relative imports keep a `.ts` extension. Node 22.18 and later strip types and lo
 
 ## Configure the site
 
-Edit `src/sites.ts`. One site is one object in `SITES`. `website` is the origin the crawler reads, with a trailing slash. `origins` are the exact `Origin` values allowed to call `/v1/*` (scheme and host, no path, no trailing slash). A host that is not `domain` and not in `DOORMAN_ALIASES` gets HTTP 404. A call whose `Origin` is not in `origins` gets HTTP 403.
+Set `DOORMAN_SITES` to a JSON array with one object per site. The fields are `SiteConfig` in [`src/sites.ts`](src/sites.ts). Only `id`, `domain`, `website` and `name` are required:
 
-Brand voice lives in that file (`instructions`, `assistant_name`, `text.title`, `text.greeting`, `description`), then you deploy. It is not an environment variable. Leave `instructions` empty for the default voice: a short, friendly assistant that answers only from the pages it was given.
+```json
+[
+  {
+    "id": "acme",
+    "domain": "agent.acme.com",
+    "website": "https://www.acme.com/",
+    "name": "Acme",
+    "origins": ["https://www.acme.com", "https://acme.com"],
+    "instructions": "Answer for Acme, warmly, in a few sentences.",
+    "text": { "greeting": "Hi! Ask me anything about Acme." }
+  }
+]
+```
+
+- `id` keeps the site's rows apart: `a-z`, `0-9` and `-` only. Keep it the same once the site is live, or its conversations and pages stay under the old id.
+- `domain` is the agent host, with no scheme or path.
+- `website` is the origin the crawler reads, with a trailing slash.
+- `origins` are the exact `Origin` values allowed to call `/v1/*` (scheme and host, no path, no trailing slash). The default is the origin of `website` alone.
+- Brand voice: `instructions`, `assistant_name`, `description`, `text.title`, `text.greeting`. Leave `instructions` out for the default voice: a short, friendly assistant that answers only from the pages it was given.
+- `ai`, `limits` and `text` take only the fields you change. The rest keep the defaults in `src/sites.ts` (xAI `grok-4.7`, voice `eve`, key in `XAI_API_KEY`, 500 replies a day).
+
+A host that is not a site's `domain` and not in `DOORMAN_ALIASES` gets HTTP 404. A call whose `Origin` is not in `origins` gets HTTP 403.
+
+If `DOORMAN_SITES` is not valid, the server does not start: the error names the site and the field. A one-line JSON value is easiest to paste into the Vercel dashboard. Keys stay in their own variables; never put a key in `DOORMAN_SITES`. Redeploy after you change it.
 
 The crawler reads every URL in `{website}/sitemap.xml` on that same host. A sitemap index is followed one level, up to 20 child sitemaps, and at most 150 page URLs. If the sitemap is missing or not HTTP 200, the only page read is the `website` URL. It does not fetch `llms.txt`. Page text comes from the HTML (title, meta description, and the visible body), capped at 30,000 characters. Matching is keyword search.
 
@@ -77,8 +100,9 @@ Production environment variables (set in the dashboard or with `npx vercel env a
 
 | Name | Purpose |
 | --- | --- |
+| `DOORMAN_SITES` | JSON list of the sites this deployment answers for. See [Configure the site](#configure-the-site). |
 | `DATABASE_URL` | Postgres URL for this project only. `POSTGRES_URL` is the fallback. |
-| `XAI_API_KEY` | Provider key named by `ai.api_key_env` in `src/sites.ts`. |
+| `XAI_API_KEY` | Provider key named by `ai.api_key_env` (default `XAI_API_KEY`). |
 | `VISITOR_SALT` | Long random secret. `openssl rand -hex 32`. |
 | `DOORMAN_ALIASES` | JSON of extra hosts to site id. Include the `*.vercel.app` host, for example `{"doorman-server.vercel.app":"example"}`. Use the real project host. |
 | `DOORMAN_POSITION` | One of the five positions below. Default `bottom-right`. |
@@ -177,7 +201,7 @@ Unknown ids return 404 `conversation_not_found`. Other methods on the collection
 
 ## Rate limiting
 
-The app's own caps are per site, in `src/sites.ts` and `src/app.ts`:
+The app's own caps are per site, set by `limits` in `DOORMAN_SITES` (defaults in `src/sites.ts`) and in `src/app.ts`:
 
 - Chat: 20 messages per 5 minutes per visitor, then HTTP 429 with `{"message":"You're sending messages quickly. Please wait a few minutes."}`.
 - Voice: 4 sessions per 10 minutes per visitor, and 40 sessions per day, 5 minutes each, then HTTP 429.
