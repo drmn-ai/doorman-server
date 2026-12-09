@@ -6,6 +6,8 @@ One deployment can answer for several sites. You list them in the `DOORMAN_SITES
 
 Without `DOORMAN_SITES`, the server answers for an example site on `agent.example.com` (`https://www.example.com/`). Set `DOORMAN_SITES` before you deploy.
 
+**Setting up a server?** Follow [docs/setup.md](docs/setup.md), step by step. `npm run setup` asks a few questions and prints the `DOORMAN_SITES` value and the other settings to paste into Vercel.
+
 Install guides: [drmn.ai/docs](https://drmn.ai/docs) and [doorman-install.md](https://drmn.ai/docs/doorman-install.md).
 
 ## License
@@ -54,6 +56,8 @@ Relative imports keep a `.ts` extension. Node 22.18 and later strip types and lo
 
 ## Configure the site
 
+The quickest way to build this setting is `npm run setup`: it asks for each site, checks every answer with the server's own rules, and prints the value. `npm run setup -- --check '<value>'` (or `--check -` to read it from standard input) checks a value you already have and shows what each site resolves to. Neither saves or sends anything.
+
 Set `DOORMAN_SITES` to a JSON array with one object per site. The fields are `SiteConfig` in [`src/sites.ts`](src/sites.ts). Only `id`, `domain`, `website` and `name` are required:
 
 ```json
@@ -79,7 +83,7 @@ Set `DOORMAN_SITES` to a JSON array with one object per site. The fields are `Si
 
 A host that is not a site's `domain` and not in `DOORMAN_ALIASES` gets HTTP 404. A call whose `Origin` is not in `origins` gets HTTP 403.
 
-If `DOORMAN_SITES` is not valid, the server does not start: the error names the site and the field. A one-line JSON value is easiest to paste into the Vercel dashboard. Keys stay in their own variables; never put a key in `DOORMAN_SITES`. Redeploy after you change it.
+If `DOORMAN_SITES` is not valid, the server does not start: the error names the site and the field. A one-line JSON value is easiest to paste into the Vercel dashboard (Project, Settings, Environment Variables), as the value itself with no quotes around it. Keys stay in their own variables; never put a key in `DOORMAN_SITES`. Redeploy after you change it.
 
 The crawler reads every URL in `{website}/sitemap.xml` on that same host. A sitemap index is followed one level, up to 20 child sitemaps, and at most 150 page URLs. If the sitemap is missing or not HTTP 200, the only page read is the `website` URL. It does not fetch `llms.txt`. Page text comes from the HTML (title, meta description, and the visible body), capped at 30,000 characters. Matching is keyword search.
 
@@ -96,7 +100,7 @@ Use a new Vercel project for this doorman only. Framework **Other**. Root direct
 
 Give the project its **own** Neon or other Postgres database, connected only to this project. A Vercel team has one Neon install. Add a new database on that install. Do not point this project at a database another app already uses. Prefer the pooled connection string. Neon can set `DATABASE_URL` when the database is connected only to this project.
 
-Production environment variables (set in the dashboard or with `npx vercel env add`, never committed):
+Production environment variables (set in the dashboard under Settings, Environment Variables, or with `npx vercel env add`, never committed). `npm run setup` prints `DOORMAN_SITES`, `DOORMAN_ALIASES` and a new `VISITOR_SALT`; [docs/setup.md](docs/setup.md) walks through every step.
 
 | Name | Purpose |
 | --- | --- |
