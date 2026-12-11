@@ -45,6 +45,7 @@ header button { background: transparent; color: #fff; font-size: 22px; line-heig
 .log { flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 8px; background: #f9fafb; }
 .msg { max-width: 85%; padding: 9px 12px; border-radius: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .msg a { color: inherit; }
+.bot a { color: var(--fd); text-decoration: underline; }
 .bot { background: #fff; border: 1px solid #e5e7eb; align-self: flex-start; border-bottom-left-radius: 4px; }
 .me { background: var(--fd); color: #fff; align-self: flex-end; border-bottom-right-radius: 4px; }
 .note { align-self: center; font-size: 12.5px; color: #6b7280; text-align: center; }
@@ -97,6 +98,7 @@ form svg { width: 18px; height: 18px; }
 			this.input = root.querySelector( 'textarea' );
 			this.talk = root.querySelector( '.talk' );
 			this.history = [];
+			this.chatId = chatId();
 			this.call = null;
 
 			const launch = root.querySelector( '.launch' );
@@ -130,29 +132,69 @@ form svg { width: 18px; height: 18px; }
 			// Any link to #doorman-chat on this page, or any element with the class
 			// doorman-ai-open, opens the chat. Capture phase, so a theme's own handler
 			// for # links (smooth scrolling, say) can't swallow the click first.
+			// A link can also ask a question for the visitor: #doorman-chat=Your question,
+			// or a data-doorman-ask attribute. With the "send the link's text" setting on,
+			// a plain #doorman-chat link sends its own text.
 			document.addEventListener( 'click', ( e ) => {
 				const el = e.target && e.target.closest ? e.target.closest( 'a[href*="#doorman-chat"], .doorman-ai-open' ) : null;
 				if ( ! el || this.contains( el ) ) {
 					return;
 				}
+				let question = null;
 				if ( el.tagName === 'A' ) {
 					const url = new URL( el.href, location.href );
-					if ( url.hash !== '#doorman-chat' || url.origin + url.pathname !== location.origin + location.pathname ) {
+					question = fromHash( url.hash );
+					if ( url.origin + url.pathname !== location.origin + location.pathname ) {
 						return; // A link to another page: let it go there; the hash opens the chat on arrival.
+					}
+					if ( null === question && ! el.classList.contains( 'doorman-ai-open' ) ) {
+						return;
 					}
 				}
 				e.preventDefault();
 				toggle( true );
+				const attr = el.getAttribute( 'data-doorman-ask' );
+				if ( attr && attr.trim() ) {
+					question = attr;
+				} else if ( ! question && cfg.askLinkText ) {
+					question = ( el.textContent || el.getAttribute( 'aria-label' ) || '' ).replace( /\s+/g, ' ' );
+				}
+				this.ask( question );
 			}, true );
-			if ( location.hash === '#doorman-chat' ) {
+			const arrival = fromHash( location.hash );
+			if ( null !== arrival ) {
 				toggle( true );
+				if ( arrival ) {
+					// Drop the question from the address, so a reload doesn't ask it again.
+					history.replaceState( null, '', location.pathname + location.search + '#doorman-chat' );
+					this.ask( arrival );
+				}
 			}
+		}
+
+		/** Sends a question for the visitor, once per page view, if chat is on and nothing is in flight. */
+		ask( question ) {
+			const text = ( question || '' ).trim().slice( 0, 500 );
+			if ( ! text || ! this.input || this.busy ) {
+				return;
+			}
+			this.asked = this.asked || new Set();
+			if ( this.asked.has( text ) ) {
+				return; // The same button clicked again: the answer is already in the chat.
+			}
+			this.asked.add( text );
+			this.input.value = text;
+			this.send();
 		}
 
 		add( kind, text ) {
 			const el = document.createElement( 'div' );
 			el.className = kind === 'note' ? 'note' : 'msg ' + kind;
-			el.textContent = text;
+			if ( kind === 'bot' ) {
+				linkify( el, text );
+			} else {
+				el.textContent = text;
+			}
 			this.log.appendChild( el );
 			this.log.scrollTop = this.log.scrollHeight;
 			return el;
@@ -180,14 +222,18 @@ form svg { width: 18px; height: 18px; }
 				const res = await fetch( cfg.rest + 'chat', {
 					method: 'POST',
 					headers: { 'Content-Type': 'application/json' },
-					body: JSON.stringify( { messages: this.history.slice( -12 ) } ),
+					body: JSON.stringify( { messages: chatWindow( this.history ), conversation: this.chatId } ),
 				} );
 				const data = await res.json();
 				const reply = data.reply || data.message || t.error;
 				typing.className = 'msg bot';
-				typing.textContent = reply;
-				if ( data.reply ) {
+				typing.textContent = '';
+				linkify( typing, reply );
+				if ( data.reply && ! data.unavailable ) {
 					this.history.push( { role: 'assistant', content: reply } );
+				}
+				if ( data.request && t.sent ) {
+					this.add( 'note', t.sent );
 				}
 			} catch ( err ) {
 				typing.className = 'note';
@@ -321,8 +367,92 @@ form svg { width: 18px; height: 18px; }
 		}
 	}
 
+	// The chat sent to the AI: the most recent messages, cut from the start 6 at a time once there are more
+	// than 16, so the start of each request stays the same for a few turns and the provider reads it from its
+	// cache. Same numbers as Rest::CHAT_HISTORY and Rest::CHAT_STEP.
+	function chatWindow( history ) {
+		const max = 16;
+		const step = 6;
+		if ( history.length <= max ) {
+			return history.slice();
+		}
+		return history.slice( Math.ceil( ( history.length - max ) / step ) * step );
+	}
+
+	// A random id for this chat, so each request in it reaches the provider's cache for it.
+	function chatId() {
+		if ( crypto.randomUUID ) {
+			return crypto.randomUUID();
+		}
+		const bytes = new Uint8Array( 16 );
+		crypto.getRandomValues( bytes );
+		return Array.from( bytes, ( b ) => b.toString( 16 ).padStart( 2, '0' ) ).join( '' );
+	}
+
 	function esc( s ) {
 		return String( s ).replace( /[&<>"']/g, ( c ) => ( { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ c ] ) );
+	}
+	/**
+	 * Reads a #doorman-chat hash. Returns null when it isn't one, '' for a plain
+	 * #doorman-chat, or the question in #doorman-chat=Your%20question.
+	 */
+	function fromHash( hash ) {
+		if ( hash === '#doorman-chat' ) {
+			return '';
+		}
+		if ( ! hash.startsWith( '#doorman-chat=' ) ) {
+			return null;
+		}
+		const raw = hash.slice( 14 ).replace( /\+/g, ' ' );
+		try {
+			return decodeURIComponent( raw ).trim();
+		} catch ( err ) {
+			return raw.trim();
+		}
+	}
+	/**
+	 * Puts text in an element, with each http(s) address as a link that opens in a new tab.
+	 * Built from text nodes and anchors, never HTML, so a reply can't inject markup.
+	 */
+	/**
+	 * Drops sentence punctuation from the end of an address, and closing brackets that have no
+	 * opening one in it: "(see https://x.com/a_(b))." keeps "https://x.com/a_(b)".
+	 */
+	function trimUrl( url ) {
+		for ( ;; ) {
+			const end = url.slice( -1 );
+			if ( /[.,;:!?'"]/.test( end ) ) {
+				url = url.slice( 0, -1 );
+				continue;
+			}
+			const pair = { ')': '(', ']': '[' }[ end ];
+			if ( pair && url.split( pair ).length - 1 < url.split( end ).length - 1 ) {
+				url = url.slice( 0, -1 );
+				continue;
+			}
+			return url;
+		}
+	}
+	function linkify( el, text ) {
+		const re = /https?:\/\/[^\s<>"']+/g;
+		let last = 0;
+		let m;
+		while ( ( m = re.exec( text ) ) ) {
+			let url = trimUrl( m[ 0 ] );
+			if ( url.length < 9 ) {
+				continue;
+			}
+			el.appendChild( document.createTextNode( text.slice( last, m.index ) ) );
+			const a = document.createElement( 'a' );
+			a.href = url;
+			a.target = '_blank';
+			a.rel = 'noopener';
+			a.textContent = url.replace( /^https?:\/\/(www\.)?/, '' ).replace( /\/$/, '' );
+			el.appendChild( a );
+			last = m.index + url.length;
+			re.lastIndex = last;
+		}
+		el.appendChild( document.createTextNode( text.slice( last ) ) );
 	}
 	function toBase64( buffer ) {
 		const bytes = new Uint8Array( buffer );
