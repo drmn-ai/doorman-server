@@ -256,7 +256,7 @@ form svg { width: 18px; height: 18px; }
 				const res = await fetch( cfg.rest + 'chat', {
 					method: 'POST',
 					headers: { 'Content-Type': 'application/json' },
-					body: JSON.stringify( { messages: messages, conversation: this.chatId, page: location.href } ),
+					body: JSON.stringify( { messages: messages, conversation: this.chatId, ...( cfg.leads ? { page: pageUrl() } : {} ) } ),
 				} );
 				const data = await res.json();
 				const reply = data.reply || data.message || t.error;
@@ -529,7 +529,7 @@ form svg { width: 18px; height: 18px; }
 				return;
 			}
 			if ( fn.name === 'capture_lead' ) {
-				const data = await this.submitLead( parseArgs( fn.arguments ) );
+				const data = await this.submitLead( parseArgs( fn.arguments ), call );
 				this.answerFunction( call, fn, JSON.stringify( leadOutput( data ) ) );
 				return;
 			}
@@ -578,7 +578,7 @@ form svg { width: 18px; height: 18px; }
 		}
 
 		async captureLead( call, ev ) {
-			const data = await this.submitLead( parseArgs( ev.arguments ) );
+			const data = await this.submitLead( parseArgs( ev.arguments ), call );
 			if ( call.ws && call.ws.readyState === 1 ) {
 				call.ws.send( JSON.stringify( { type: 'conversation.item.create', item: { type: 'function_call_output', call_id: ev.call_id, output: JSON.stringify( leadOutput( data ) ) } } ) );
 				call.ws.send( JSON.stringify( { type: 'response.create' } ) );
@@ -597,7 +597,7 @@ form svg { width: 18px; height: 18px; }
 			}
 		}
 
-		async submitLead( args ) {
+		async submitLead( args, call ) {
 			let data = { ok: false, saved: false, delivered: false, message: t.error };
 			try {
 				const res = await fetch( cfg.rest + 'leads', {
@@ -608,14 +608,17 @@ form svg { width: 18px; height: 18px; }
 						name: args.name || '',
 						phone: args.phone || '',
 						summary: args.summary || '',
-						page: location.href,
+						page: pageUrl(),
 						channel: 'voice',
 					} ),
 				} );
 				const body = await res.json();
 				data = body && typeof body === 'object' ? body : data;
 			} catch ( err ) {}
-			this.noteLead( data );
+			// A later call must not show a confirmation for a request this call did not start.
+			if ( ! call || this.call === call || this.call === null ) {
+				this.noteLead( data );
+			}
 			return data;
 		}
 
@@ -681,6 +684,11 @@ form svg { width: 18px; height: 18px; }
 		const bytes = new Uint8Array( 16 );
 		crypto.getRandomValues( bytes );
 		return Array.from( bytes, ( b ) => b.toString( 16 ).padStart( 2, '0' ) ).join( '' );
+	}
+
+	/** Origin and path only. A query or fragment can hold a token, and it is not stored. */
+	function pageUrl() {
+		return location.origin + location.pathname;
 	}
 
 	function parseArgs( raw ) {

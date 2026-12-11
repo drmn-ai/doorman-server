@@ -468,7 +468,7 @@ export function createApp(deps: AppDeps): Hono {
 	app.post('/v1/leads', async (c) => {
 		const s = current(c);
 		const origin = allowedOrigin(c);
-		if (!s.config.leads.enabled) {
+		if (!s.config.leads.enabled || !s.config.voice) {
 			return fail(c, 404, 'Lead capture is turned off.', origin);
 		}
 		if (origin === null) {
@@ -510,6 +510,7 @@ export function createApp(deps: AppDeps): Hono {
 			worklet: versionedAsset(base, 'mic-worklet.js', WORKLET_VERSION),
 			chat: config.chat,
 			voice: voiceReady(current(c)),
+			leads: config.leads.enabled,
 			position: widgetPosition(env.DOORMAN_POSITION),
 			color: /^#[0-9a-f]{3,8}$/i.test(config.color) ? config.color : '#1f2937',
 			text: {

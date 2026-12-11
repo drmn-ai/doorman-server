@@ -152,9 +152,15 @@ export function emailOk(value: string): boolean {
 	return email.length <= 254 && !/[\r\n\0\s]/.test(email) && !email.includes('..') && EMAIL.test(email);
 }
 
-/** True when a visitor message contains this exact address. Stops the model inventing one. */
+const EMAIL_IN_TEXT = /[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+/gi;
+
+/** True when the visitor wrote this address as a whole email, not as part of a longer one. */
 export function emailWasGiven(email: string, userText: string): boolean {
-	return userText.toLowerCase().includes(email.trim().toLowerCase());
+	const want = email.trim().toLowerCase();
+	if (!emailOk(want)) {
+		return false;
+	}
+	return (userText.match(EMAIL_IN_TEXT) ?? []).some((found) => found.toLowerCase() === want);
 }
 
 /** A page on this site, without the query or fragment, or empty when it isn't one of the site's origins. */
@@ -304,7 +310,7 @@ export async function submitLead(deps: LeadDeps, req: LeadRequest): Promise<{ st
 		return { status: 400, outcome: cleaned.outcome };
 	}
 	const lead = cleaned.lead;
-	const dupKey = `leadok_${deps.siteId}_${hashKey([lead.email, lead.summary])}`;
+	const dupKey = `leadok_${deps.siteId}_${hashKey([lead.email, lead.name, lead.phone, lead.summary, lead.page, req.channel])}`;
 	const again = await deps.cache.get<{ delivered?: boolean }>(dupKey);
 	if (again?.delivered === true) {
 		return { status: 200, outcome: { ok: true, saved: true, delivered: true, message: sentMessage(lead.email) } };
@@ -327,8 +333,13 @@ export async function submitLead(deps: LeadDeps, req: LeadRequest): Promise<{ st
 	const id = Number(rows[0]?.id ?? 0);
 	const delivered = await deliver(deps, lead, req.channel, id, t);
 	if (delivered && id > 0) {
-		await deps.db.run('UPDATE leads SET delivered = 1 WHERE id = ? AND site = ?', [id, deps.siteId]);
-		await deps.cache.set(dupKey, { delivered: true }, LEAD_BURST_WINDOW);
+		try {
+			await deps.db.run('UPDATE leads SET delivered = 1 WHERE id = ? AND site = ?', [id, deps.siteId]);
+			await deps.cache.set(dupKey, { delivered: true }, LEAD_BURST_WINDOW);
+		} catch (e) {
+			// The row is already stored and the owner was already notified. A bookkeeping miss must not look like a failed capture.
+			console.error(`lead bookkeeping failed for site ${deps.siteId}: ${(e as Error).message}`);
+		}
 	}
 	return {
 		status: 200,
@@ -407,6 +418,24 @@ async function sendEmail(deps: LeadDeps, lead: CleanLead, channel: 'chat' | 'voi
 	}
 }
 
+/** A usable HMAC secret, '' when signing was not configured, or null when it was configured but cannot be used. */
+function webhookSecret(deps: LeadDeps): string | null {
+	const named = deps.leads.webhook_secret_env;
+	const raw = named !== '' ? (deps.env[named] ?? '') : (deps.env.DOORMAN_LEAD_WEBHOOK_SECRET ?? '');
+	if (raw === '') {
+		if (named !== '') {
+			console.error(`lead webhook skipped for site ${deps.siteId}: ${named} is not set`);
+			return null;
+		}
+		return '';
+	}
+	if (/[\r\n\0]/.test(raw) || raw.length > 256 || raw.trim() === '') {
+		console.error(`lead webhook skipped for site ${deps.siteId}: the signing secret is not a single line`);
+		return null;
+	}
+	return raw.trim();
+}
+
 async function sendWebhook(deps: LeadDeps, lead: CleanLead, channel: 'chat' | 'voice', url: string, id: number, created: number): Promise<boolean> {
 	const permit = deps.permitPrivate ?? false;
 	const guard = deps.guard ?? ((target: string) => outboundBlockReason(target, permit));
@@ -436,12 +465,12 @@ async function sendWebhook(deps: LeadDeps, lead: CleanLead, channel: 'chat' | 'v
 	const body = JSON.stringify(payload);
 	const timestamp = String(created);
 	const headers: Record<string, string> = { 'X-Doorman-Timestamp': timestamp };
-	const secretName = deps.leads.webhook_secret_env;
-	const secret = (secretName !== '' ? deps.env[secretName] : deps.env.DOORMAN_LEAD_WEBHOOK_SECRET) ?? '';
-	if (secret.trim() !== '' && !/[\r\n\0]/.test(secret) && secret.length <= 256) {
-		headers['X-Doorman-Signature'] = leadSignature(secret.trim(), timestamp, body);
-	} else if (secret !== '') {
-		console.error(`lead webhook secret for site ${deps.siteId} was ignored because it is not a single line`);
+	const signing = webhookSecret(deps);
+	if (signing === null) {
+		return false;
+	}
+	if (signing !== '') {
+		headers['X-Doorman-Signature'] = leadSignature(signing, timestamp, body);
 	}
 	const post = deps.post ?? ((target: string, hdrs: Record<string, string>, json: unknown, timeoutMs?: number) => safePost(target, hdrs, json, timeoutMs, permit));
 	try {

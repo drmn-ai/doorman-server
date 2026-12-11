@@ -88,7 +88,15 @@ export class ChatBrain implements Brain {
 				}
 				throw new Error(`The AI provider returned ${turn.status}.`);
 			}
-			apiMessages.push({ role: 'assistant', content: turn.content === '' ? null : turn.content, tool_calls: turn.calls });
+			apiMessages.push({
+				role: 'assistant',
+				content: turn.content === '' ? null : turn.content,
+				tool_calls: turn.calls.map((call) => ({
+					id: call.id,
+					type: 'function',
+					function: { name: call.name, arguments: call.arguments },
+				})),
+			});
 			for (const call of turn.calls) {
 				const output = await runTool(tools, call);
 				const noted = savedNote(output);

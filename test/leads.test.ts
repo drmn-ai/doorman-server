@@ -68,10 +68,10 @@ test('handoff instructions are in website and voice prompts, and not in personal
 });
 
 test('the chat brain runs capture_lead and tells the visitor what the tool said', async () => {
-	const seen: { tools: boolean; toolResult: string } = { tools: false, toolResult: '' };
+	const seen: { tools: boolean; toolResult: string; followUp: unknown } = { tools: false, toolResult: '', followUp: null };
 	let round = 0;
 	const post = async (_url: string, _headers: Record<string, string>, json: unknown): Promise<HttpResponse> => {
-		const body = json as { tools?: unknown; messages?: { role: string; content?: string }[] };
+		const body = json as { tools?: unknown; messages?: { role: string; content?: string; tool_calls?: unknown }[] };
 		if (round === 0) {
 			round++;
 			seen.tools = Array.isArray(body.tools);
@@ -90,6 +90,7 @@ test('the chat brain runs capture_lead and tells the visitor what the tool said'
 		}
 		const tool = body.messages?.find((m) => m.role === 'tool');
 		seen.toolResult = tool?.content ?? '';
+		seen.followUp = body.messages?.find((m) => m.role === 'assistant')?.tool_calls;
 		return { status: 200, headers: new Headers(), body: JSON.stringify({ choices: [{ message: { content: 'I passed that along.' } }] }) };
 	};
 	const tool: ChatTool = {
@@ -113,6 +114,11 @@ test('the chat brain runs capture_lead and tells the visitor what the tool said'
 	assert.equal(seen.tools, true);
 	assert.match(seen.toolResult, /ada@example.com/);
 	assert.doesNotMatch(seen.toolResult, /owner@/);
+	assert.deepEqual(seen.followUp, [{
+		id: 'call_1',
+		type: 'function',
+		function: { name: 'capture_lead', arguments: '{"email":"ada@example.com"}' },
+	}]);
 });
 
 test('a provider that rejects tools still gets an answer', async () => {
@@ -156,6 +162,7 @@ test('private and credentialed webhook addresses are refused before any request'
 	assert.equal(await safePost('https://127.0.0.1/lead', {}, { ok: true }, 1000, false), null);
 	assert.equal(emailWasGiven('ada@example.com', 'please use ADA@example.com'), true);
 	assert.equal(emailWasGiven('ada@example.com', 'please call me back'), false);
+	assert.equal(emailWasGiven('ada@example.com', 'write to notada@example.com'), false);
 	assert.equal(visitorPage('https://www.example.test/pricing?token=secret#part', ['https://www.example.test']), 'https://www.example.test/pricing');
 	assert.equal(visitorPage('https://evil.test/pricing', ['https://www.example.test']), '');
 });
@@ -300,7 +307,11 @@ test('chat capture stores the lead, signs the webhook, escapes the email, and hi
 	const again = await app.fetch(new Request('https://agent.example.test/v1/chat', {
 		method: 'POST',
 		headers,
-		body: JSON.stringify({ messages: [{ role: 'user', content: 'Please email ada@example.com about a demo' }] }),
+		body: JSON.stringify({
+			messages: [{ role: 'user', content: 'Please email ada@example.com about a demo' }],
+			page: 'https://www.example.test/pricing?token=secret#hours',
+			conversation: 'chat-session-1',
+		}),
 	}));
 	assert.equal(((await again.json()) as { delivered?: boolean }).delivered, true);
 	assert.equal(calls.filter((call) => call.url === 'https://api.resend.com/emails').length, 1);
@@ -393,6 +404,16 @@ test('voice capture accepts the tool call, and a turned-off site does not', asyn
 	assert.equal(offChat.status, 200);
 	const completion = off.provider.calls.find((call) => call.url.endsWith('/chat/completions'));
 	assert.equal((completion?.json as { tools?: unknown }).tools, undefined);
+
+	const chatOnly = site({ enabled: true }, 'Example');
+	chatOnly.voice = false;
+	const quiet = await testApp({ sites: [chatOnly] });
+	const noVoice = await quiet.app.fetch(new Request('https://agent.example.test/v1/leads', {
+		method: 'POST',
+		headers: offHeaders,
+		body: JSON.stringify({ email: 'bea@example.com', summary: 'Hello there from chat only' }),
+	}));
+	assert.equal(noVoice.status, 404);
 });
 
 test('bad fields and a burst of requests do not spam the owner', async () => {
@@ -457,10 +478,48 @@ test('a blocked webhook still keeps the lead and does not call it', async () => 
 	assert.equal(rows[0].channel, 'chat');
 });
 
+test('a corrected phone is sent again, and a missing named secret is not sent unsigned', async () => {
+	let posts = 0;
+	const { db, cache } = await freshDb();
+	const { Limits } = await import('../src/limits.ts');
+	const limits = new Limits(cache, 'example');
+	const post = async () => {
+		posts++;
+		return { status: 200, body: '{}', headers: new Headers() };
+	};
+	const shared = {
+		leads: { enabled: true, owner_email: '', webhook_url: HOOK, webhook_secret_env: '' },
+		env: { DOORMAN_LEAD_WEBHOOK_SECRET: SECRET },
+		post,
+		guard: async () => null,
+	};
+	const base = { email: 'ada@example.com', summary: 'Needs a callback.', channel: 'voice' as const, ip: '203.0.113.20' };
+	const first = await submitLead(deps(db, cache, limits, shared), { ...base, phone: '+1 555 0100' });
+	const corrected = await submitLead(deps(db, cache, limits, shared), { ...base, phone: '+1 555 0199' });
+	assert.equal(first.outcome.delivered, true);
+	assert.equal(corrected.outcome.delivered, true);
+	assert.equal(posts, 2);
+	const rows = await db.all('SELECT phone FROM leads ORDER BY id');
+	assert.deepEqual(rows.map((row) => row.phone), ['+1 555 0100', '+1 555 0199']);
+
+	posts = 0;
+	const skipped = await submitLead(deps(db, cache, limits, {
+		leads: { enabled: true, owner_email: '', webhook_url: HOOK, webhook_secret_env: 'ACME_LEAD_SECRET' },
+		env: {},
+		post,
+		guard: async () => null,
+	}), { ...base, phone: '+1 555 0101', summary: 'A different callback.' });
+	assert.equal(skipped.outcome.saved, true);
+	assert.equal(skipped.outcome.delivered, false);
+	assert.equal(posts, 0);
+});
+
 test('the widget confirms a sent request in chat and answers capture_lead on both voice sockets', () => {
 	const widget = readFileSync(new URL('../public/assets/widget.js', import.meta.url), 'utf8');
 	assert.match(widget, /capture_lead/);
-	assert.match(widget, /page: location\.href/);
+	assert.match(widget, /pageUrl\(\)/);
+	assert.match(widget, /location\.origin \+ location\.pathname/);
+	assert.match(widget, /cfg\.leads \? \{ page: pageUrl\(\) \}/);
 	assert.match(widget, /noteLead/);
 	assert.match(widget, /cfg\.rest \+ 'leads'/);
 	assert.match(widget, /data\.delivered && t\.sent/);
