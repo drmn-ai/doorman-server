@@ -125,6 +125,10 @@ test('Deepgram settings take a site field, then an environment variable, then th
 	assert.equal(chatOnly.voice, false);
 	assert.equal(chatOnly.voice_provider, 'xai');
 	assert.throws(
+		() => sitesFromEnv(JSON.stringify([{ ...MINIMAL, voice: false, voice_provider: 'nope' }]), false, {}),
+		/voice_provider must be xai or deepgram/,
+	);
+	assert.throws(
 		() => sitesFromEnv(JSON.stringify([MINIMAL]), false, { DOORMAN_VOICE_PROVIDER: 'nope' }),
 		/DOORMAN_VOICE_PROVIDER/,
 	);
@@ -456,4 +460,6 @@ test('the widget speaks both xAI and Deepgram and still stops on barge-in', () =
 	}
 	assert.match(widget, /keepAlive = setInterval[\s\S]*5000/);
 	assert.match(widget, /stopPlayback\( call \)/);
+	assert.match(widget, /const undelivered = \( call\.queued \|\| \[\] \)\.slice\(\)/);
+	assert.match(widget, /if \( undelivered\.length \) \{\s*if \( cfg\.chat \) \{\s*this\.postChat\(\);\s*\} else \{\s*this\.add\( 'note', t\.error \);\s*\}/);
 });
