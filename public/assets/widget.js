@@ -374,17 +374,19 @@ form svg { width: 18px; height: 18px; }
 			ws.binaryType = 'arraybuffer';
 			call.ready = false;
 			call.welcomed = false;
-			call.sendingAudio = false;
-			// KeepAlive only while the mic is quiet, and never before Welcome. 8 seconds is Deepgram's interval.
+			call.lastAudioAt = 0;
+			// KeepAlive when no mic audio has gone out for 5 seconds, including after the mic stalls.
+			// Never before Welcome. That is inside the gap before Deepgram closes a silent socket.
 			call.keepAlive = setInterval( () => {
 				if ( this.call !== call ) {
 					this.dropCall( call );
 					return;
 				}
-				if ( ws.readyState === 1 && call.welcomed && ! call.sendingAudio ) {
+				const quiet = ! call.lastAudioAt || Date.now() - call.lastAudioAt >= 5000;
+				if ( ws.readyState === 1 && call.welcomed && quiet ) {
 					ws.send( JSON.stringify( { type: 'KeepAlive' } ) );
 				}
-			}, 8000 );
+			}, 5000 );
 			ws.onopen = () => {
 				if ( this.call !== call ) {
 					this.dropCall( call );
@@ -458,15 +460,15 @@ form svg { width: 18px; height: 18px; }
 						}
 						return;
 					}
-					call.sendingAudio = true;
+					call.lastAudioAt = Date.now();
 					call.ws.send( audio );
 				} );
 			} else if ( type === 'SettingsApplied' && ! call.ready ) {
 				call.ready = true;
-				call.sendingAudio = true;
 				call.pending.forEach( ( audio ) => {
 					if ( call.ws && call.ws.readyState === 1 ) {
 						call.ws.send( audio );
+						call.lastAudioAt = Date.now();
 					}
 				} );
 				call.pending = [];

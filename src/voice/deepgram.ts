@@ -28,10 +28,11 @@ export const DEEPGRAM_SAMPLE_RATE = 24000;
 /** Managed think prompts are capped at 25,000 characters. */
 export const DEEPGRAM_PROMPT_LIMIT = 25000;
 /**
- * While the mic is not streaming, send one KeepAlive this often. Deepgram closes a silent socket.
+ * Send one KeepAlive when no microphone audio has gone out for this long.
+ * Five seconds is inside the gap before Deepgram closes a silent socket.
  * A live microphone does not need it. Do not send one before Welcome.
  */
-export const DEEPGRAM_KEEPALIVE_MS = 8000;
+export const DEEPGRAM_KEEPALIVE_MS = 5000;
 
 export const DEEPGRAM_DEFAULTS = {
 	voice: 'aura-2-thalia-en',
@@ -289,9 +290,15 @@ export function keepAliveMessage(): { type: 'KeepAlive' } {
 	return { type: 'KeepAlive' };
 }
 
-/** True only after Welcome, and only while microphone audio is not being sent. */
-export function shouldSendKeepAlive(welcomed: boolean, streamingAudio: boolean): boolean {
-	return welcomed && !streamingAudio;
+/**
+ * True after Welcome when no audio has been sent, or the last frame is at least `quietMs` old.
+ * `lastAudioAt` is 0 until the first frame. A stalled microphone then gets KeepAlive again.
+ */
+export function shouldSendKeepAlive(welcomed: boolean, lastAudioAt: number, now: number, quietMs = DEEPGRAM_KEEPALIVE_MS): boolean {
+	if (!welcomed) {
+		return false;
+	}
+	return lastAudioAt === 0 || now - lastAudioAt >= quietMs;
 }
 
 /** Text the visitor typed during a call. Null when there is nothing to say. */

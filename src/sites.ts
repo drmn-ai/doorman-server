@@ -130,9 +130,10 @@ function isObject(value: unknown): value is Json {
  * set for the deployment. A site's own value wins. Deepgram's voice, speech-to-text model, think
  * model, and WebSocket URL follow the same rule (the deepgram object, then DEEPGRAM_VOICE,
  * DEEPGRAM_LISTEN_MODEL, DEEPGRAM_THINK_PROVIDER, DEEPGRAM_THINK_MODEL, DEEPGRAM_ENDPOINT), and
- * only when that site's voice is on and its provider is deepgram. A bad DEEPGRAM_* value is
- * ignored for an xAI site or a site with voice off. DEEPGRAM_API_KEY is read at call time and
- * is not part of this JSON. A missing key turns Deepgram voice off; it does not fall back to xAI.
+ * only when that site's voice is on and its provider is deepgram. Otherwise site-local deepgram
+ * fields and DEEPGRAM_* values are ignored, so a leftover invalid endpoint cannot stop the
+ * deployment. DEEPGRAM_API_KEY is read at call time and is not part of this JSON. A missing key
+ * turns Deepgram voice off; it does not fall back to xAI.
  */
 export function sitesFromEnv(raw: string | undefined, allowHttp = localHttpAllowed(), env: NodeJS.ProcessEnv = process.env): SiteConfig[] {
 	if (raw === undefined || raw.trim() === '') {
@@ -280,9 +281,11 @@ function siteFromInput(item: unknown, index: number, allowHttp: boolean, env: No
 	const logo = input.logo_uri === undefined ? undefined : str('logo_uri', input.logo_uri);
 	const voice = bool('voice', input.voice, true);
 	const voice_provider = readVoiceProvider(input.voice_provider, env.DOORMAN_VOICE_PROVIDER, fail);
-	// Deepgram environment values apply only when this site will actually place calls with Deepgram.
-	// An xAI site, or one with voice off, keeps the defaults and ignores a bad DEEPGRAM_* value.
-	const deepgram = readDeepgramConfig(input.deepgram, voice && voice_provider === 'deepgram' ? (env as VoiceEnv) : {}, fail);
+	// Validate Deepgram only for a site that will place Deepgram calls. An xAI site, or one with
+	// voice off, keeps the defaults and ignores a leftover invalid deepgram object or DEEPGRAM_* value.
+	const deepgram = voice && voice_provider === 'deepgram'
+		? readDeepgramConfig(input.deepgram, env as VoiceEnv, fail)
+		: { ...DEEPGRAM_DEFAULTS };
 
 	return {
 		id,

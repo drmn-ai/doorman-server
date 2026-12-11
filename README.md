@@ -108,7 +108,7 @@ A site field wins over the environment variable. Think providers are the managed
 
 The socket URL has to be `wss://` with a path and no user, password, query, or fragment. Regional Voice Agent URLs are `wss://api.us.deepgram.com/v1/agent/converse`, and the same for `eu`, `au`, and `in`. A token for those hosts is minted on that same host. Any other socket, including a proxy you run, still mints the token on `api.deepgram.com`, so the key is not sent to that proxy.
 
-Audio is 16-bit PCM at 24 kHz, which is what the widget records and plays. The agent greets with `text.greeting`, speaks from the same voice instructions as xAI, and can call `search_site`. The widget sends `KeepAlive` every 8 seconds only while the microphone is not streaming, stops playback on `UserStartedSpeaking`, and answers `FunctionCallRequest` with `FunctionCallResponse`. A `FunctionCallCancelled` gets no answer.
+Audio is 16-bit PCM at 24 kHz, which is what the widget records and plays. The agent greets with `text.greeting`, speaks from the same voice instructions as xAI, and can call `search_site`. The widget sends `KeepAlive` when no microphone audio has gone out for 5 seconds, including if the microphone stalls, stops playback on `UserStartedSpeaking`, and answers `FunctionCallRequest` with `FunctionCallResponse`. A `FunctionCallCancelled` gets no answer.
 
 ```json
 {

@@ -104,16 +104,21 @@ test('Deepgram settings take a site field, then an environment variable, then th
 	assert.throws(() => readDeepgramConfig({ endpoint: 'wss://api.eu.deepgram.com/v1/agent/converse?key=secret' }, {}, fail), /query or fragment/);
 	assert.throws(() => readDeepgramConfig({ voice: 'aura\n2' }, {}, fail), /single line/);
 
-	const xaiSite = JSON.stringify([{ ...MINIMAL, voice_provider: 'xai' }]);
-	const [kept] = sitesFromEnv(xaiSite, false, { DEEPGRAM_ENDPOINT: 'https://not-a-socket.example/v1/agent/converse' });
+	const stale = { endpoint: 'https://not-a-socket.example/v1/agent/converse', think_provider: 'aws_bedrock', listen_model: 'bad\nmodel' };
+	const [kept] = sitesFromEnv(JSON.stringify([{ ...MINIMAL, voice_provider: 'xai', deepgram: stale }]), false, { DEEPGRAM_ENDPOINT: 'https://not-a-socket.example/v1/agent/converse' });
 	assert.equal(kept.voice_provider, 'xai');
-	assert.equal(kept.deepgram.endpoint, 'wss://agent.deepgram.com/v1/agent/converse');
-	const quiet = JSON.stringify([{ ...MINIMAL, voice: false }]);
-	const [off] = sitesFromEnv(quiet, false, { DOORMAN_VOICE_PROVIDER: 'deepgram', DEEPGRAM_ENDPOINT: 'https://not-a-socket.example/v1/agent/converse' });
+	assert.equal(kept.deepgram.endpoint, DEEPGRAM_DEFAULTS.endpoint);
+	assert.equal(kept.deepgram.think_provider, 'open_ai');
+	assert.equal(kept.deepgram.listen_model, 'nova-3');
+	const [off] = sitesFromEnv(JSON.stringify([{ ...MINIMAL, voice: false, voice_provider: 'deepgram', deepgram: stale }]), false, { DOORMAN_VOICE_PROVIDER: 'deepgram', DEEPGRAM_ENDPOINT: stale.endpoint });
 	assert.equal(off.voice, false);
-	assert.equal(off.deepgram.endpoint, 'wss://agent.deepgram.com/v1/agent/converse');
+	assert.equal(off.deepgram.endpoint, DEEPGRAM_DEFAULTS.endpoint);
 	assert.throws(
-		() => sitesFromEnv(JSON.stringify([{ ...MINIMAL, voice_provider: 'deepgram' }]), false, { DEEPGRAM_ENDPOINT: 'https://not-a-socket.example/v1/agent/converse' }),
+		() => sitesFromEnv(JSON.stringify([{ ...MINIMAL, voice_provider: 'deepgram', deepgram: { endpoint: stale.endpoint } }]), false, {}),
+		/deepgram.endpoint must start with wss:\/\//,
+	);
+	assert.throws(
+		() => sitesFromEnv(JSON.stringify([{ ...MINIMAL, voice_provider: 'deepgram' }]), false, { DEEPGRAM_ENDPOINT: stale.endpoint }),
 		/DEEPGRAM_ENDPOINT/,
 	);
 	const badEndpoint = normalizeDeepgramEndpoint('not a url');
@@ -199,10 +204,13 @@ test('Settings matches the widget audio rate and carries the prompt, greeting, a
 test('client protocol helpers cover audio, barge-in, transcripts, tools, and KeepAlive', () => {
 	assert.deepEqual(deepgramProtocols(TOKEN), ['bearer', TOKEN]);
 	assert.deepEqual(keepAliveMessage(), { type: 'KeepAlive' });
-	assert.equal(DEEPGRAM_KEEPALIVE_MS, 8000);
-	assert.equal(shouldSendKeepAlive(false, false), false);
-	assert.equal(shouldSendKeepAlive(true, true), false);
-	assert.equal(shouldSendKeepAlive(true, false), true);
+	assert.equal(DEEPGRAM_KEEPALIVE_MS, 5000);
+	assert.equal(shouldSendKeepAlive(true, 6_000, 10_999), false);
+	assert.equal(shouldSendKeepAlive(true, 5_000, 10_000), true);
+	assert.equal(shouldSendKeepAlive(false, 0, 10_000), false);
+	assert.equal(shouldSendKeepAlive(true, 0, 10_000), true);
+	assert.equal(shouldSendKeepAlive(true, 9_000, 10_000), false);
+	assert.equal(shouldSendKeepAlive(true, 2_000, 10_000), true);
 	assert.equal(injectUserMessage('  '), null);
 	assert.deepEqual(injectUserMessage('  Hello  '), { type: 'InjectUserMessage', content: 'Hello' });
 	assert.equal(injectUserMessage('é'.repeat(2001))?.content.length, 2000);
@@ -430,6 +438,7 @@ test('the widget speaks both xAI and Deepgram and still stops on barge-in', () =
 		'InjectUserMessage',
 		'queued.push',
 		'flushQueued',
+		'lastAudioAt',
 		'dropCall',
 		"type: 'KeepAlive'",
 		'binaryType = \'arraybuffer\'',
@@ -437,6 +446,6 @@ test('the widget speaks both xAI and Deepgram and still stops on barge-in', () =
 	]) {
 		assert.ok(widget.includes(piece), piece);
 	}
-	assert.match(widget, /keepAlive = setInterval[\s\S]*8000/);
+	assert.match(widget, /keepAlive = setInterval[\s\S]*5000/);
 	assert.match(widget, /stopPlayback\( call \)/);
 });

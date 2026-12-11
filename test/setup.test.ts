@@ -52,6 +52,27 @@ test('suggestions follow the website and the name', () => {
 	assert.deepEqual(splitList(' a, b  c,'), ['a', 'b', 'c']);
 });
 
+test('a name check ignores a bad Deepgram setting inherited from the environment', () => {
+	const previousProvider = process.env.DOORMAN_VOICE_PROVIDER;
+	const previousEndpoint = process.env.DEEPGRAM_ENDPOINT;
+	process.env.DOORMAN_VOICE_PROVIDER = 'deepgram';
+	process.env.DEEPGRAM_ENDPOINT = 'https://not-a-socket.example/v1/agent/converse';
+	try {
+		assert.equal(checkField('name', 'Acme Coffee'), null);
+	} finally {
+		if (previousProvider === undefined) {
+			delete process.env.DOORMAN_VOICE_PROVIDER;
+		} else {
+			process.env.DOORMAN_VOICE_PROVIDER = previousProvider;
+		}
+		if (previousEndpoint === undefined) {
+			delete process.env.DEEPGRAM_ENDPOINT;
+		} else {
+			process.env.DEEPGRAM_ENDPOINT = previousEndpoint;
+		}
+	}
+});
+
 test('each answer is checked with the server rules', () => {
 	assert.equal(checkField('website', 'https://acme-coffee.example/'), null);
 	assert.match(checkField('website', 'http://acme-coffee.example/') ?? '', /must start with https:\/\//);
