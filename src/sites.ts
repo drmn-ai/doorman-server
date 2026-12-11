@@ -132,8 +132,9 @@ function isObject(value: unknown): value is Json {
  * DEEPGRAM_LISTEN_MODEL, DEEPGRAM_THINK_PROVIDER, DEEPGRAM_THINK_MODEL, DEEPGRAM_ENDPOINT), and
  * only when that site's voice is on and its provider is deepgram. Otherwise site-local deepgram
  * fields and DEEPGRAM_* values are ignored, so a leftover invalid endpoint cannot stop the
- * deployment. DEEPGRAM_API_KEY is read at call time and is not part of this JSON. A missing key
- * turns Deepgram voice off; it does not fall back to xAI.
+ * deployment. A site with voice off does not inherit DOORMAN_VOICE_PROVIDER, so a bad value there
+ * cannot stop chat. DEEPGRAM_API_KEY is read at call time and is not part of this JSON. A missing
+ * key turns Deepgram voice off; it does not fall back to xAI.
  */
 export function sitesFromEnv(raw: string | undefined, allowHttp = localHttpAllowed(), env: NodeJS.ProcessEnv = process.env): SiteConfig[] {
 	if (raw === undefined || raw.trim() === '') {
@@ -280,7 +281,9 @@ function siteFromInput(item: unknown, index: number, allowHttp: boolean, env: No
 	}
 	const logo = input.logo_uri === undefined ? undefined : str('logo_uri', input.logo_uri);
 	const voice = bool('voice', input.voice, true);
-	const voice_provider = readVoiceProvider(input.voice_provider, env.DOORMAN_VOICE_PROVIDER, fail);
+	// A site with voice off does not inherit DOORMAN_VOICE_PROVIDER. A bad value there must not
+	// stop chat, and it must not reject a setup answer that turns voice off.
+	const voice_provider = readVoiceProvider(input.voice_provider, voice ? env.DOORMAN_VOICE_PROVIDER : undefined, fail);
 	// Validate Deepgram only for a site that will place Deepgram calls. An xAI site, or one with
 	// voice off, keeps the defaults and ignores a leftover invalid deepgram object or DEEPGRAM_* value.
 	const deepgram = voice && voice_provider === 'deepgram'

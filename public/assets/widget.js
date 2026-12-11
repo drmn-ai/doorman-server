@@ -221,6 +221,14 @@ form svg { width: 18px; height: 18px; }
 				}
 				return;
 			}
+			this.postChat();
+		}
+
+		/** Sends the current chat history. Used for typed chat, and for lines a call never took. */
+		async postChat() {
+			if ( this.busy || ! cfg.chat ) {
+				return;
+			}
 			this.busy = true;
 			const typing = this.add( 'bot typing', '…' );
 			try {
@@ -572,11 +580,20 @@ form svg { width: 18px; height: 18px; }
 			if ( ! call ) {
 				return;
 			}
+			const undelivered = ( call.queued || [] ).slice();
 			this.call = null;
 			this.dropCall( call );
 			this.talk.classList.remove( 'live' );
 			this.talk.querySelector( 'span' ).textContent = t.talk;
 			if ( ! quiet ) { this.add( 'note', t.ended ); }
+			// Lines typed before the voice socket could take them go to chat, as they did before a call existed.
+			if ( undelivered.length ) {
+				if ( cfg.chat ) {
+					this.postChat();
+				} else {
+					this.add( 'note', t.error );
+				}
+			}
 		}
 	}
 

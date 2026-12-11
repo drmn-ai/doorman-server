@@ -121,6 +121,13 @@ test('Deepgram settings take a site field, then an environment variable, then th
 		() => sitesFromEnv(JSON.stringify([{ ...MINIMAL, voice_provider: 'deepgram' }]), false, { DEEPGRAM_ENDPOINT: stale.endpoint }),
 		/DEEPGRAM_ENDPOINT/,
 	);
+	const [chatOnly] = sitesFromEnv(JSON.stringify([{ ...MINIMAL, voice: false }]), false, { DOORMAN_VOICE_PROVIDER: 'nope' });
+	assert.equal(chatOnly.voice, false);
+	assert.equal(chatOnly.voice_provider, 'xai');
+	assert.throws(
+		() => sitesFromEnv(JSON.stringify([MINIMAL]), false, { DOORMAN_VOICE_PROVIDER: 'nope' }),
+		/DOORMAN_VOICE_PROVIDER/,
+	);
 	const badEndpoint = normalizeDeepgramEndpoint('not a url');
 	assert.equal(typeof badEndpoint, 'object');
 	if (typeof badEndpoint !== 'string') {
@@ -437,6 +444,7 @@ test('the widget speaks both xAI and Deepgram and still stops on barge-in', () =
 		'FunctionCallCancelled',
 		'InjectUserMessage',
 		'queued.push',
+		'postChat',
 		'flushQueued',
 		'lastAudioAt',
 		'dropCall',
