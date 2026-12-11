@@ -103,6 +103,19 @@ test('Deepgram settings take a site field, then an environment variable, then th
 	assert.throws(() => readDeepgramConfig({ endpoint: 'wss://user:secret@api.eu.deepgram.com/v1/agent/converse' }, {}, fail), /username or password/);
 	assert.throws(() => readDeepgramConfig({ endpoint: 'wss://api.eu.deepgram.com/v1/agent/converse?key=secret' }, {}, fail), /query or fragment/);
 	assert.throws(() => readDeepgramConfig({ voice: 'aura\n2' }, {}, fail), /single line/);
+
+	const xaiSite = JSON.stringify([{ ...MINIMAL, voice_provider: 'xai' }]);
+	const [kept] = sitesFromEnv(xaiSite, false, { DEEPGRAM_ENDPOINT: 'https://not-a-socket.example/v1/agent/converse' });
+	assert.equal(kept.voice_provider, 'xai');
+	assert.equal(kept.deepgram.endpoint, 'wss://agent.deepgram.com/v1/agent/converse');
+	const quiet = JSON.stringify([{ ...MINIMAL, voice: false }]);
+	const [off] = sitesFromEnv(quiet, false, { DOORMAN_VOICE_PROVIDER: 'deepgram', DEEPGRAM_ENDPOINT: 'https://not-a-socket.example/v1/agent/converse' });
+	assert.equal(off.voice, false);
+	assert.equal(off.deepgram.endpoint, 'wss://agent.deepgram.com/v1/agent/converse');
+	assert.throws(
+		() => sitesFromEnv(JSON.stringify([{ ...MINIMAL, voice_provider: 'deepgram' }]), false, { DEEPGRAM_ENDPOINT: 'https://not-a-socket.example/v1/agent/converse' }),
+		/DEEPGRAM_ENDPOINT/,
+	);
 	const badEndpoint = normalizeDeepgramEndpoint('not a url');
 	assert.equal(typeof badEndpoint, 'object');
 	if (typeof badEndpoint !== 'string') {
@@ -415,6 +428,9 @@ test('the widget speaks both xAI and Deepgram and still stops on barge-in', () =
 		'FunctionCallResponse',
 		'FunctionCallCancelled',
 		'InjectUserMessage',
+		'queued.push',
+		'flushQueued',
+		'dropCall',
 		"type: 'KeepAlive'",
 		'binaryType = \'arraybuffer\'',
 		'max_seconds',

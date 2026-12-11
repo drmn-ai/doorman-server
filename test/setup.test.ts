@@ -128,4 +128,9 @@ test('--check reports a good value, a bad one, and an empty one', () => {
 	r = run(['--check']);
 	assert.equal(r.code, 1);
 	assert.match(r.out, /is empty/);
+
+	const explicit = JSON.stringify([{ id: 'acme', domain: 'agent.acme.example', website: 'https://acme.example/', name: 'Acme', voice_provider: 'xai' }]);
+	r = run(['--check', explicit], '', { DOORMAN_VOICE_PROVIDER: 'nope', DEEPGRAM_ENDPOINT: 'https://not-a-socket.example/agent' });
+	assert.equal(r.code, 0, r.out);
+	assert.match(r.out, /voice +xai/);
 });

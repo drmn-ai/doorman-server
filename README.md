@@ -145,7 +145,7 @@ Production environment variables (set in the dashboard under Settings, Environme
 | `DOORMAN_SITES` | JSON list of the sites this deployment answers for. See [Configure the site](#configure-the-site). |
 | `DATABASE_URL` | Postgres URL for this project only. `POSTGRES_URL` is the fallback. |
 | `XAI_API_KEY` | Provider key named by `ai.api_key_env` (default `XAI_API_KEY`). Chat uses it. xAI voice uses it too. |
-| `DEEPGRAM_API_KEY` | Deepgram key, only when voice uses Deepgram. The browser never receives it. Chat does not use it. |
+| `DEEPGRAM_API_KEY` | Deepgram key, only when voice uses Deepgram. The browser never receives it. Chat does not use it. Omitting it while the provider is `deepgram` turns voice off. It does not fall back to xAI. |
 | `DOORMAN_VOICE_PROVIDER` | Optional. `xai` (default) or `deepgram`, for sites that don't set `voice_provider`. |
 | `DEEPGRAM_VOICE` | Optional Aura model when the site omits `deepgram.voice`. Default `aura-2-thalia-en`. |
 | `DEEPGRAM_LISTEN_MODEL` | Optional speech-to-text model when the site omits `deepgram.listen_model`. Default `nova-3`. |

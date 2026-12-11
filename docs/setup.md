@@ -82,7 +82,7 @@ Open **Settings → Environment Variables** and add each of these for **Producti
 | `VISITOR_SALT` | From the form. Mark it **Sensitive**. |
 | `XAI_API_KEY` | Default chat key, and the key xAI voice uses. Mark it **Sensitive**. If `ai.api_key_env` names another variable, set that one for chat instead. |
 | `DOORMAN_VOICE_PROVIDER` | Optional. `xai` (default) or `deepgram`, for sites that omit `voice_provider`. A site's own value wins. |
-| `DEEPGRAM_API_KEY` | Deepgram voice only. Mark it **Sensitive**. Leave it out to keep voice on xAI. Chat does not read it. |
+| `DEEPGRAM_API_KEY` | Deepgram voice only. Mark it **Sensitive**. Leave it out when voice stays on xAI. If a site or `DOORMAN_VOICE_PROVIDER` still selects `deepgram` and this key is missing, the microphone stays hidden and `/v1/voice/session` is turned off. It does not switch the provider back to xAI. Chat does not read it. |
 | `DATABASE_URL` | Already there if Neon set it in step 3. |
 | `DOORMAN_POSITION` | Optional. Where the widget button sits: `bottom-right` (default), `bottom-left`, `bottom-center`, `middle-right` or `middle-left`. |
 

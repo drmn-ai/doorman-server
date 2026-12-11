@@ -16,12 +16,27 @@
 import { createInterface } from 'node:readline';
 import { readFileSync } from 'node:fs';
 
-// src/sites.ts reads DOORMAN_SITES as it loads, and a value being fixed must not stop this script
-// before it can say what is wrong. Keep the value, clear it, then load the server's code.
+// src/sites.ts reads DOORMAN_SITES, and the voice environment, as it loads. A value being fixed
+// must not stop this script before it can say what is wrong. Keep those values, clear them for
+// the import (so the example site is not validated against them), then put the voice values back
+// for the check of the sites the operator actually supplied.
+const VOICE_ENV = ['DOORMAN_VOICE_PROVIDER', 'DEEPGRAM_VOICE', 'DEEPGRAM_LISTEN_MODEL', 'DEEPGRAM_THINK_PROVIDER', 'DEEPGRAM_THINK_MODEL', 'DEEPGRAM_ENDPOINT'] as const;
 const fromEnv = process.env.DOORMAN_SITES;
+const stashedVoice: Record<string, string | undefined> = {};
+for (const key of VOICE_ENV) {
+	stashedVoice[key] = process.env[key];
+	delete process.env[key];
+}
 delete process.env.DOORMAN_SITES;
 const setup = await import('./setup-sites.ts');
 const { sitesFromEnv } = await import('../src/sites.ts');
+for (const key of VOICE_ENV) {
+	if (stashedVoice[key] === undefined) {
+		delete process.env[key];
+	} else {
+		process.env[key] = stashedVoice[key];
+	}
+}
 type SiteAnswers = import('./setup-sites.ts').SiteAnswers;
 type SiteConfig = import('../src/sites.ts').SiteConfig;
 
