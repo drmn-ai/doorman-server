@@ -9,6 +9,7 @@
  * Chat uses ai.base_url, ai.model, and ai.api_key_env (any OpenAI-compatible host; xAI by default).
  * Voice is separate: xAI unless voice_provider is deepgram. The Deepgram key is DEEPGRAM_API_KEY.
  */
+import { LEAD_DEFAULTS, readLeadConfig, type LeadConfig } from './leads.ts';
 import { DEEPGRAM_DEFAULTS, readDeepgramConfig, readVoiceProvider, voiceEnvActive, type DeepgramConfig, type VoiceEnv, type VoiceProvider } from './voice/deepgram.ts';
 
 export interface SiteConfig {
@@ -58,6 +59,11 @@ export interface SiteConfig {
 		no_person: string;
 		unavailable: string;
 	};
+	/**
+	 * Visitor handoff. On by default: a lead is stored even when no inbox or webhook is set.
+	 * Set enabled to false to keep the assistant information-only.
+	 */
+	leads: LeadConfig;
 }
 
 /** Sample site, used when DOORMAN_SITES is unset. A real deployment lists its own sites there. */
@@ -97,14 +103,16 @@ const EXAMPLE: SiteConfig = {
 		no_person: 'No one is available to join this conversation right now. I can keep helping here, or you can reach the team through the contact details on the website.',
 		unavailable: "Sorry, I can't answer right now. Please try again later.",
 	},
+	leads: { ...LEAD_DEFAULTS },
 };
 
 /** A site as written in DOORMAN_SITES: `id`, `domain`, `website` and `name` are required, the rest is optional. */
-type SiteInput = Partial<Omit<SiteConfig, 'ai' | 'limits' | 'text' | 'deepgram'>> & {
+type SiteInput = Partial<Omit<SiteConfig, 'ai' | 'limits' | 'text' | 'deepgram' | 'leads'>> & {
 	ai?: Partial<SiteConfig['ai']>;
 	limits?: Partial<SiteConfig['limits']>;
 	text?: Partial<SiteConfig['text']>;
 	deepgram?: Partial<SiteConfig['deepgram']>;
+	leads?: Partial<SiteConfig['leads']>;
 };
 
 type Json = Record<string, unknown>;
@@ -116,7 +124,7 @@ function isObject(value: unknown): value is Json {
 /**
  * Reads the sites from DOORMAN_SITES: a JSON array of site objects (one object alone also works),
  * in the shape of `SiteConfig`. Only `id`, `domain`, `website` and `name` are required. A missing
- * field takes the default below; `ai`, `limits`, `text`, and `deepgram` may set just the fields they change.
+ * field takes the default below; `ai`, `limits`, `text`, `deepgram`, and `leads` may set just the fields they change.
  * `voice_provider` is `xai` or `deepgram`. Chat stays on the `ai` fields either way.
  * Unset or blank, it returns the example site. Anything that can't be used throws, naming the site
  * and the field, so a mistake shows up in the logs instead of a site quietly answering wrong.
@@ -196,6 +204,7 @@ function applyVoiceEnv(base: SiteConfig, env: NodeJS.ProcessEnv): SiteConfig {
 		ai: { ...base.ai },
 		limits: { ...base.limits },
 		text: { ...base.text },
+		leads: { ...base.leads },
 		voice_provider,
 		deepgram: readDeepgramConfig(undefined, base.voice && voice_provider === 'deepgram' ? (env as VoiceEnv) : {}, fail),
 	};
@@ -289,6 +298,7 @@ function siteFromInput(item: unknown, index: number, allowHttp: boolean, env: No
 	const deepgram = voice && voice_provider === 'deepgram'
 		? readDeepgramConfig(input.deepgram, env as VoiceEnv, fail)
 		: { ...DEEPGRAM_DEFAULTS };
+	const leads = readLeadConfig(input.leads, allowHttp, fail);
 
 	return {
 		id,
@@ -327,6 +337,7 @@ function siteFromInput(item: unknown, index: number, allowHttp: boolean, env: No
 			no_person: str('text.no_person', text.no_person, EXAMPLE.text.no_person),
 			unavailable: str('text.unavailable', text.unavailable, EXAMPLE.text.unavailable),
 		},
+		leads,
 	};
 }
 

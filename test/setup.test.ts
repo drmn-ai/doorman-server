@@ -128,6 +128,7 @@ test('--check reports a good value, a bad one, and an empty one', () => {
 	assert.equal(r.code, 0, r.out);
 	assert.match(r.out, /valid: 1 site/);
 	assert.match(r.out, /answers on +https:\/\/agent\.acme\.example/);
+	assert.match(r.out, /leads +on, saved in the database/);
 
 	r = run(['--check', '-'], good);
 	assert.equal(r.code, 0, r.out);

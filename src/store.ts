@@ -51,6 +51,12 @@ export const SCHEMA = [
 		site text NOT NULL, url text NOT NULL, title text NOT NULL DEFAULT '',
 		description text NOT NULL DEFAULT '', body text NOT NULL DEFAULT '', lang text NOT NULL DEFAULT '',
 		fetched_at bigint NOT NULL, PRIMARY KEY (site, url))`,
+	`CREATE TABLE IF NOT EXISTS leads (
+		id bigserial PRIMARY KEY, site text NOT NULL, email text NOT NULL,
+		name text NOT NULL DEFAULT '', phone text NOT NULL DEFAULT '', summary text NOT NULL,
+		page_url text NOT NULL DEFAULT '', channel text NOT NULL,
+		delivered smallint NOT NULL DEFAULT 0, created_at bigint NOT NULL)`,
+	`CREATE INDEX IF NOT EXISTS leads_site ON leads (site, created_at)`,
 ];
 
 type Sql = ReturnType<typeof postgres>;

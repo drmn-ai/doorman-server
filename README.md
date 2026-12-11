@@ -19,11 +19,11 @@ Apache License 2.0. See [LICENSE](LICENSE). Copyright 2026 Arnaud Budkiewicz.
 - **The site** stays on its own domain. A script tag at the end of `<body>` loads the widget from the agent host. There is no `embed.js` file to copy. The server generates it.
 - **This service** answers on the agent subdomain (`agent.example.com` in the example). It reads public pages from `{website}/sitemap.xml`, answers visitors and personal agents from those pages, and serves `/.well-known/poppy.json` on the agent host. `organization.domain` on that document is the agent host.
 - **Vercel** runs it. `vercel.json` builds with `npm ci` and `npm run typecheck`, serves `public/`, and sends every path except `/assets/*` to `api/index.ts` (60s). `api/maintain.ts` is a private scheduled function with no public URL. It runs at 10:17 UTC (`17 10 * * *`): recrawl, close conversations idle for a day, delete closed ones after 90 days, and drop expired cache rows.
-- **Postgres** holds sessions, conversations, pages, and rate-limit counters. The driver uses `prepare: false`, so a pooled URL works. Tables are created on the first request and by `npm run migrate`. There is no migrations directory. The schema is `SCHEMA` in `src/store.ts`.
+- **Postgres** holds sessions, conversations, pages, captured leads, and rate-limit counters. The driver uses `prepare: false`, so a pooled URL works. Tables are created on the first request and by `npm run migrate`. There is no migrations directory. The schema is `SCHEMA` in `src/store.ts`.
 
 Chat and voice are chosen separately. Chat calls an OpenAI-compatible `POST {ai.base_url}/chat/completions` with the key named by `ai.api_key_env`. The example site uses xAI (`https://api.x.ai/v1`, `grok-4.7`, `reasoning_effort: low`). Any host that speaks that chat API works: set `ai.base_url`, `ai.model`, and `ai.api_key_env`. Voice does not follow that host. It is `xai` by default, which calls `POST {ai.base_url}/realtime/client_secrets` and opens `wss://{host}/v1/realtime`, or `deepgram` for [Deepgram's Voice Agent](https://developers.deepgram.com/docs/build-a-voice-agent). Leave `ai.voice_model` and `ai.voice_name` (defaults `grok-voice-latest` and `eve`) unless the chat host implements that same xAI voice API. Deepgram voice ignores them.
 
-The server does not capture leads, sign-ins, or orders. It gives information from public pages. It cannot book, sign up, or change accounts.
+The assistant gives information from public pages. It cannot book, sign up, or change accounts. When it cannot answer, or the visitor wants a person (pricing, a demo, a booking, a callback), it can ask for an email and save that request. See [Lead capture](#lead-capture).
 
 ## Quick start
 
@@ -108,7 +108,7 @@ A site field wins over the environment variable. Think providers are the managed
 
 The socket URL has to be `wss://` with a path and no user, password, query, or fragment. Regional Voice Agent URLs are `wss://api.us.deepgram.com/v1/agent/converse`, and the same for `eu`, `au`, and `in`. A token for those hosts is minted on that same host. Any other socket, including a proxy you run, still mints the token on `api.deepgram.com`, so the key is not sent to that proxy.
 
-Audio is 16-bit PCM at 24 kHz, which is what the widget records and plays. The agent greets with `text.greeting` and can call `search_site`. xAI receives the full voice instructions. Deepgram receives the first 25,000 characters of those instructions and the first 2,000 characters of the greeting. A long site overview or a long `instructions` value can be cut on Deepgram and still be sent in full on xAI, so check the length if the spoken answers leave out later pages. The widget sends `KeepAlive` when no microphone audio has gone out for 5 seconds, including if the microphone stalls, stops playback on `UserStartedSpeaking`, and answers `FunctionCallRequest` with `FunctionCallResponse`. A `FunctionCallCancelled` gets no answer.
+Audio is 16-bit PCM at 24 kHz, which is what the widget records and plays. The agent greets with `text.greeting` and can call `search_site` and, unless lead capture is off, `capture_lead`. xAI receives the full voice instructions. Deepgram receives the first 25,000 characters of those instructions and the first 2,000 characters of the greeting. A long site overview or a long `instructions` value can be cut on Deepgram and still be sent in full on xAI, so check the length if the spoken answers leave out later pages. The widget sends `KeepAlive` when no microphone audio has gone out for 5 seconds, including if the microphone stalls, stops playback on `UserStartedSpeaking`, and answers `FunctionCallRequest` with `FunctionCallResponse`. A `FunctionCallCancelled` gets no answer.
 
 ```json
 {
@@ -118,6 +118,36 @@ Audio is 16-bit PCM at 24 kHz, which is what the widget records and plays. The a
   "name": "Acme",
   "voice_provider": "deepgram",
   "deepgram": { "endpoint": "wss://api.eu.deepgram.com/v1/agent/converse" }
+}
+```
+
+## Lead capture
+
+Lead capture is on unless a site sets `"leads": { "enabled": false }`. Chat and both voice providers (xAI and Deepgram) share the instruction: if the site's pages don't answer, or the visitor wants pricing, a demo, a custom request, a booking, a callback, or other help a person should handle, the assistant asks for an email, then calls `capture_lead`. It does not invent an email. In chat, the server also refuses an address that never appears in the visitor's own messages.
+
+Each lead is stored for that site: email, optional name and phone, a short summary, the page URL when it is one of the site's `origins` (query and fragment dropped), the channel (`chat` or `voice`), and the time. The daily tidy does not delete leads.
+
+Delivery is optional and best-effort. A site with no inbox and no webhook still saves the lead, and the visitor is told it was saved rather than sent.
+
+- **Email.** Set `RESEND_API_KEY` and `DOORMAN_LEAD_FROM` (an address on a domain verified in Resend). The inbox is `leads.owner_email` on the site, or `DOORMAN_LEAD_EMAIL` when the site leaves that out. The message is plain text plus escaped HTML. Newlines in the subject and addresses are stripped so a value cannot add headers.
+- **Webhook.** Set `leads.webhook_url` on the site, or `DOORMAN_LEAD_WEBHOOK_URL` for the whole deployment. The site value wins. The URL must be public `https://` with no username or password. The server resolves the host and refuses loopback, private, and link-local addresses, and it does not follow redirects. `http://` is accepted only with `DOORMAN_ALLOW_PRIVATE=1`, for a local run.
+- **Signing.** Set `leads.webhook_secret_env` to the name of an environment variable (for example `ACME_LEAD_SECRET`), or set `DOORMAN_LEAD_WEBHOOK_SECRET` when the site names no variable. The POST then includes `X-Doorman-Timestamp` (unix seconds) and `X-Doorman-Signature: sha256=<hex>`, the HMAC-SHA256 of `timestamp + "." + raw JSON body`. Check the timestamp is recent, then compare the signature with the raw body you received.
+
+A delivery failure is logged on the server without the secret or the API key. The lead stays stored, and the visitor is told it was saved, not sent. Nothing returned to the browser includes the owner address, the webhook URL, or a secret.
+
+Five captures per 10 minutes and twenty per day, per visitor, plus twenty per day for the same email address. The widget shows a short confirmation when a request was sent, and a different line when it was only saved.
+
+```json
+{
+  "id": "acme",
+  "domain": "agent.acme.com",
+  "website": "https://www.acme.com/",
+  "name": "Acme",
+  "leads": {
+    "owner_email": "hello@acme.com",
+    "webhook_url": "https://hooks.acme.com/doorman",
+    "webhook_secret_env": "ACME_LEAD_SECRET"
+  }
 }
 ```
 
@@ -255,6 +285,7 @@ The app's own caps are per site, set by `limits` in `DOORMAN_SITES` (defaults in
 - Chat: 20 messages per 5 minutes per visitor, then HTTP 429 with `{"message":"You're sending messages quickly. Please wait a few minutes."}`.
 - Voice, for both xAI and Deepgram: 4 sessions per 10 minutes per visitor, and 40 sessions per day, 5 minutes each, then HTTP 429.
 - Search: 40 requests per 10 minutes per visitor, then HTTP 429 with `{"message":"Too many searches."}`. `/v1/search` only answers when `voice` is true.
+- Lead capture: 5 requests per 10 minutes and 20 per day per visitor, and 20 per day for the same email address. A burst over the limit is HTTP 429. The lead is not stored.
 - Replies: 500 per day across chat and personal agents. Past that, the HTTP status is still 200 and the reply is `The assistant has answered as many questions as it can today. Please try again tomorrow, or use the contact page.`
 - Personal agents: 300 requests per minute.
 

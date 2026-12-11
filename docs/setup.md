@@ -85,6 +85,11 @@ Open **Settings → Environment Variables** and add each of these for **Producti
 | `DEEPGRAM_API_KEY` | Deepgram voice only. Mark it **Sensitive**. Leave it out when voice stays on xAI. If a site or `DOORMAN_VOICE_PROVIDER` still selects `deepgram` and this key is missing, the microphone stays hidden and `/v1/voice/session` is turned off. It does not switch the provider back to xAI. Chat does not read it. |
 | `DATABASE_URL` | Already there if Neon set it in step 3. |
 | `DOORMAN_POSITION` | Optional. Where the widget button sits: `bottom-right` (default), `bottom-left`, `bottom-center`, `middle-right` or `middle-left`. |
+| `RESEND_API_KEY` | Optional. With `DOORMAN_LEAD_FROM`, emails each captured visitor request to the owner. Mark it **Sensitive**. |
+| `DOORMAN_LEAD_FROM` | The From address for those emails, on a domain you verified in Resend. Example: `Doorman <leads@acme-coffee.example>`. |
+| `DOORMAN_LEAD_EMAIL` | Optional inbox used when a site does not set `leads.owner_email`. |
+| `DOORMAN_LEAD_WEBHOOK_URL` | Optional HTTPS endpoint for every site that does not set its own `leads.webhook_url`. |
+| `DOORMAN_LEAD_WEBHOOK_SECRET` | Optional HMAC secret for that webhook. Mark it **Sensitive**. |
 
 Never set `DOORMAN_ALLOW_PRIVATE`, `DOORMAN_DOMAIN` or `DOORMAN_AI_BASE_URL` on Vercel: they're for a local run.
 
@@ -164,6 +169,8 @@ The simplest way is to edit the JSON in Vercel, then copy the edited value and c
 You can also run `npm run setup` again, but it writes a new value from its answers alone. If you added fields by hand, such as `ai`, `limits`, `chat`, `agents`, `voice_provider`, or `deepgram`, copy them into the new value before you replace the old one, or they go back to their defaults.
 
 The form covers the common settings. Every field a site can have, such as the AI model, the daily limits and the widget's texts and color, is listed in [Configure the site](../README.md#configure-the-site) and in `SiteConfig` in [`src/sites.ts`](../src/sites.ts). Add them to the JSON by hand; `--check` tells you whether the result is valid.
+
+Lead capture is already on: the assistant offers to take a visitor's email when it cannot answer or the visitor wants a person, and the request is stored. To email the owner, set `RESEND_API_KEY` and `DOORMAN_LEAD_FROM`, and either `DOORMAN_LEAD_EMAIL` or `leads.owner_email` on the site. To POST the same request to a form plugin or CRM, set `leads.webhook_url` (or `DOORMAN_LEAD_WEBHOOK_URL`) and, if you want it signed, `leads.webhook_secret_env` naming a variable that holds the secret. `"leads": { "enabled": false }` turns the offer off for that site. Details are in [Lead capture](../README.md#lead-capture).
 
 ## Run it on your computer first
 

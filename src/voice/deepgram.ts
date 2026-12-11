@@ -221,23 +221,36 @@ export interface DeepgramSettings {
 		think: {
 			provider: { type: string; model: string };
 			prompt: string;
-			functions: {
-				name: string;
-				description: string;
-				parameters: {
-					type: 'object';
-					properties: { query: { type: 'string'; description: string } };
-					required: ['query'];
-				};
-			}[];
+			functions: VoiceFunction[];
 		};
 		speak: { provider: { type: 'deepgram'; version: 'v1' | 'v2'; model: string } };
 		greeting?: string;
 	};
 }
 
+/** A client-side function the voice agent may call. search_site is always included; callers append others. */
+export interface VoiceFunction {
+	name: string;
+	description: string;
+	parameters: {
+		type: 'object';
+		properties: Record<string, { type: string; description: string }>;
+		required: string[];
+	};
+}
+
+const SEARCH_SITE_FUNCTION: VoiceFunction = {
+	name: 'search_site',
+	description: "Search this website's pages. Returns the best matching pages with their text.",
+	parameters: {
+		type: 'object',
+		properties: { query: { type: 'string', description: 'A few keywords' } },
+		required: ['query'],
+	},
+};
+
 /** The Settings message the browser sends after Welcome. It holds no key and no Authorization header. */
-export function deepgramSettings(config: DeepgramConfig, prompt: string, greeting: string): DeepgramSettings {
+export function deepgramSettings(config: DeepgramConfig, prompt: string, greeting: string, extra: VoiceFunction[] = []): DeepgramSettings {
 	const listenFlux = config.listen_model.startsWith('flux-');
 	const speakFlux = config.voice.startsWith('flux-');
 	const agent: DeepgramSettings['agent'] = {
@@ -249,15 +262,7 @@ export function deepgramSettings(config: DeepgramConfig, prompt: string, greetin
 		think: {
 			provider: { type: config.think_provider, model: config.think_model },
 			prompt: [...prompt].slice(0, DEEPGRAM_PROMPT_LIMIT).join(''),
-			functions: [{
-				name: 'search_site',
-				description: "Search this website's pages. Returns the best matching pages with their text.",
-				parameters: {
-					type: 'object',
-					properties: { query: { type: 'string', description: 'A few keywords' } },
-					required: ['query'],
-				},
-			}],
+			functions: [SEARCH_SITE_FUNCTION, ...extra],
 		},
 		speak: {
 			provider: {

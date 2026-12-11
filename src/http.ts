@@ -35,8 +35,8 @@ export function isPrivateAddress(address: string): boolean {
 	return true;
 }
 
-async function hostIsPublic(host: string): Promise<boolean> {
-	if (allowPrivate()) {
+async function hostIsPublic(host: string, permitPrivate: boolean): Promise<boolean> {
+	if (permitPrivate) {
 		return true;
 	}
 	const bare = host.replace(/^\[|\]$/g, '');
@@ -49,6 +49,31 @@ async function hostIsPublic(host: string): Promise<boolean> {
 	} catch {
 		return false;
 	}
+}
+
+/**
+ * Why an outbound URL must not be called, or null when it may.
+ * https only, unless `permitPrivate` is set, in which case http to a loopback or private host is
+ * allowed for a local run. Userinfo is always refused. Redirects are not followed by the callers.
+ */
+export async function outboundBlockReason(url: string, permitPrivate = allowPrivate()): Promise<string | null> {
+	let parsed: URL;
+	try {
+		parsed = new URL(url);
+	} catch {
+		return 'The address is not a URL.';
+	}
+	const local = permitPrivate && parsed.protocol === 'http:';
+	if (parsed.username !== '' || parsed.password !== '') {
+		return 'The address must not include a username or password.';
+	}
+	if (parsed.protocol !== 'https:' && !local) {
+		return 'The address must start with https://.';
+	}
+	if (!(await hostIsPublic(parsed.hostname, permitPrivate))) {
+		return 'The address is not a public host.';
+	}
+	return null;
 }
 
 async function readLimited(response: Response, maxBytes: number): Promise<string | null> {
@@ -85,7 +110,7 @@ export async function safeGet(url: string, maxBytes = 262144, timeoutMs = 10000,
 	if ((parsed.protocol !== 'https:' && !local) || parsed.username || parsed.password) {
 		return null;
 	}
-	if (!(await hostIsPublic(parsed.hostname))) {
+	if (!(await hostIsPublic(parsed.hostname, allowPrivate()))) {
 		return null;
 	}
 	try {
@@ -95,6 +120,33 @@ export async function safeGet(url: string, maxBytes = 262144, timeoutMs = 10000,
 			headers: { Accept: accept, 'User-Agent': 'Doorman.ai (+https://drmn.ai)' },
 		});
 		const body = await readLimited(response, maxBytes);
+		if (body === null) {
+			return null;
+		}
+		return { status: response.status, body, headers: response.headers };
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * POST JSON to a URL a site owner configured, such as a lead webhook.
+ * Refuses private and link-local hosts, and does not follow redirects, so a webhook cannot be aimed
+ * at the metadata service or an address inside the network. Null when the request was refused or failed.
+ */
+export async function safePost(url: string, headers: Record<string, string>, json: unknown, timeoutMs = 10000, permitPrivate = allowPrivate()): Promise<HttpResponse | null> {
+	if ((await outboundBlockReason(url, permitPrivate)) !== null) {
+		return null;
+	}
+	try {
+		const response = await fetch(url, {
+			method: 'POST',
+			redirect: 'manual',
+			headers: { 'Content-Type': 'application/json', 'User-Agent': 'Doorman.ai (+https://drmn.ai)', ...headers },
+			body: JSON.stringify(json),
+			signal: AbortSignal.timeout(timeoutMs),
+		});
+		const body = await readLimited(response, 65536);
 		if (body === null) {
 			return null;
 		}
