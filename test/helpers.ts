@@ -12,7 +12,7 @@ export async function freshDb(): Promise<{ db: PgDb; cache: DbCache; end: () => 
 	const sql = connect(DATABASE_URL);
 	const db = new PgDb(sql);
 	await migrate(db);
-	await db.run('TRUNCATE sessions, jtis, conversations, events, requests, kv, pages');
+	await db.run('TRUNCATE sessions, jtis, conversations, events, requests, kv, pages, leads');
 	return { db, cache: new DbCache(db), end: async () => {} };
 }
 

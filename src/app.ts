@@ -8,13 +8,14 @@ import { Hono, type Context } from 'hono';
 import { PapError } from './core/errors.ts';
 import { AgentDirectory } from './core/agents.ts';
 import { SessionVerifier, type Session } from './core/session.ts';
-import { ChatBrain, type ChatMessage } from './core/brain.ts';
+import { ChatBrain, type ChatMessage, type ChatTool } from './core/brain.ts';
 import { crawl, SiteKnowledge } from './core/knowledge.ts';
 import { Conversations, type Query } from './core/conversations.ts';
 import { BudgetedBrain, Limits, visitor } from './limits.ts';
 import { siteForHost, type SiteConfig } from './sites.ts';
 import type { Cache, Db } from './store.ts';
 import { postJson, safeGet } from './http.ts';
+import { CAPTURE_LEAD_TOOL, handoffReminder, submitLead, type LeadDeps } from './leads.ts';
 import { DEEPGRAM_SAMPLE_RATE, deepgramProtocols, deepgramSettings, grantDeepgramToken } from './voice/deepgram.ts';
 
 export interface AppDeps {
@@ -135,6 +136,7 @@ export function createApp(deps: AppDeps): Hono {
 			instructions: config.instructions,
 			assistant_name: config.assistant_name,
 			max_reply_tokens: config.limits.max_reply_tokens,
+			leads: config.leads.enabled,
 		}, deps.post);
 		const limits = new Limits(deps.cache, config.id);
 		const budgeted = new BudgetedBrain(brain, limits, config.limits.daily_replies);
@@ -296,13 +298,45 @@ export function createApp(deps: AppDeps): Hono {
 		if (!messages.length || messages[messages.length - 1].role !== 'user') {
 			return fail(c, 400, 'Send at least one message from the visitor.', origin);
 		}
+		const page = input !== null && typeof input === 'object' && typeof (input as { page?: unknown }).page === 'string' ? (input as { page: string }).page : '';
+		const sessionId = input !== null && typeof input === 'object' && typeof (input as { conversation?: unknown }).conversation === 'string' ? (input as { conversation: string }).conversation : '';
+		const userText = messages.filter((m) => m.role === 'user').map((m) => m.content).join('\n');
+		const captured: { note: { delivered: boolean; message: string } | null } = { note: null };
+		const tools: ChatTool[] = s.config.leads.enabled ? [{
+			...CAPTURE_LEAD_TOOL,
+			async call(args: unknown) {
+				const record = args !== null && typeof args === 'object' ? args as Record<string, unknown> : {};
+				const result = await submitLead(leadDeps(s), {
+					email: record.email,
+					name: record.name,
+					phone: record.phone,
+					summary: record.summary,
+					page,
+					channel: 'chat',
+					userText,
+					session: sessionId,
+					ip: clientIp(c),
+				});
+				if (result.outcome.saved) {
+					captured.note = { delivered: result.outcome.delivered, message: result.outcome.message };
+				}
+				return JSON.stringify(result.outcome);
+			},
+		}] : [];
 		let reply = '';
 		try {
-			reply = (await s.budgeted.reply(messages, { channel: 'web' })).trim();
+			reply = (await s.budgeted.reply(messages, { channel: 'web', tools })).trim();
 		} catch (e) {
 			console.error(e);
 		}
-		return json(c, 200, { reply: reply || s.config.text.unavailable }, widgetHeaders(origin));
+		const note = captured.note;
+		const body: { reply: string; request?: boolean; saved?: boolean; delivered?: boolean } = { reply: reply || note?.message || s.config.text.unavailable };
+		if (note !== null) {
+			body.request = true;
+			body.saved = true;
+			body.delivered = note.delivered;
+		}
+		return json(c, 200, body, widgetHeaders(origin));
 	});
 
 	/** True when this site's voice provider has a key. The Deepgram key is never the chat key. */
@@ -316,9 +350,42 @@ export function createApp(deps: AppDeps): Hono {
 		return s.apiKey !== '';
 	}
 
-	/** The instructions both voice providers speak from, including the site-search tool. */
+	/** The instructions both voice providers speak from, including the site-search tool and, when it is on, lead capture. */
 	async function voiceInstructions(s: Site): Promise<string> {
-		return (await s.brain.system({ channel: 'voice' })) + "\n\nUse the search_site tool to look up anything the site information above doesn't answer.";
+		const reminder = ["Use the search_site tool to look up anything the site information above doesn't answer."];
+		if (s.config.leads.enabled) {
+			reminder.push(handoffReminder());
+		}
+		return `${await s.brain.system({ channel: 'voice' })}\n\n${reminder.join(' ')}`;
+	}
+
+	function leadDeps(s: Site): LeadDeps {
+		return {
+			db: deps.db,
+			cache: deps.cache,
+			limits: s.limits,
+			siteId: s.config.id,
+			siteName: s.config.name,
+			origins: s.config.origins,
+			leads: s.config.leads,
+			env,
+			...(deps.post ? { post: deps.post } : {}),
+			permitPrivate: env.DOORMAN_ALLOW_PRIVATE === '1',
+		};
+	}
+
+	/** search_site, then capture_lead when this site takes visitor requests. */
+	function voiceTools(s: Site): { type: 'function'; name: string; description: string; parameters: object }[] {
+		const search = {
+			type: 'function' as const,
+			name: 'search_site',
+			description: "Search this website's pages. Returns the best matching pages with their text.",
+			parameters: { type: 'object', properties: { query: { type: 'string', description: 'A few keywords' } }, required: ['query'] },
+		};
+		if (!s.config.leads.enabled) {
+			return [search];
+		}
+		return [search, { type: 'function', ...CAPTURE_LEAD_TOOL }];
 	}
 
 	/** Gives the widget a short-lived token so the browser can open its own connection to the voice API. */
@@ -350,7 +417,7 @@ export function createApp(deps: AppDeps): Hono {
 				protocols: deepgramProtocols(token),
 				max_seconds,
 				sample_rate: DEEPGRAM_SAMPLE_RATE,
-				settings: deepgramSettings(s.config.deepgram, instructions, s.config.text.greeting),
+				settings: deepgramSettings(s.config.deepgram, instructions, s.config.text.greeting, s.config.leads.enabled ? [CAPTURE_LEAD_TOOL] : []),
 			}, widgetHeaders(origin));
 		}
 		const base = s.config.ai.base_url.replace(/\/+$/, '');
@@ -375,12 +442,7 @@ export function createApp(deps: AppDeps): Hono {
 				instructions,
 				turn_detection: { type: 'server_vad' },
 				audio: { input: audio, output: audio },
-				tools: [{
-					type: 'function',
-					name: 'search_site',
-					description: "Search this website's pages. Returns the best matching pages with their text.",
-					parameters: { type: 'object', properties: { query: { type: 'string', description: 'A few keywords' } }, required: ['query'] },
-				}],
+				tools: voiceTools(s),
 			},
 		}, widgetHeaders(origin));
 	});
@@ -400,6 +462,43 @@ export function createApp(deps: AppDeps): Hono {
 		}
 		const query = [...(c.req.query('q') ?? '').trim()].slice(0, 200).join('');
 		return json(c, 200, { pages: query === '' ? [] : await s.knowledge.search(query, 3) }, widgetHeaders(origin));
+	});
+
+	/** Voice tool: the browser forwards capture_lead here. Chat runs the same submit on the server. */
+	app.post('/v1/leads', async (c) => {
+		const s = current(c);
+		const origin = allowedOrigin(c);
+		if (!s.config.leads.enabled) {
+			return fail(c, 404, 'Lead capture is turned off.', origin);
+		}
+		if (origin === null) {
+			return fail(c, 403, "This endpoint is for this website's own widget.", null);
+		}
+		const raw = await c.req.text();
+		if (Buffer.byteLength(raw) > 16384) {
+			return fail(c, 400, 'That request is too long.', origin);
+		}
+		let body: unknown = null;
+		try {
+			body = JSON.parse(raw);
+		} catch {
+			body = null;
+		}
+		if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+			return fail(c, 400, 'Send the visitor email and a short summary.', origin);
+		}
+		const record = body as Record<string, unknown>;
+		const result = await submitLead(leadDeps(s), {
+			email: record.email,
+			name: record.name,
+			phone: record.phone,
+			summary: record.summary,
+			page: typeof record.page === 'string' ? record.page : '',
+			channel: 'voice',
+			session: typeof record.session === 'string' ? record.session : '',
+			ip: clientIp(c),
+		});
+		return json(c, result.status, result.outcome, widgetHeaders(origin));
 	});
 
 	/** The script a site adds to its pages: it configures the widget and loads it. */
@@ -428,6 +527,8 @@ export function createApp(deps: AppDeps): Hono {
 				mic: 'Allow the microphone to talk with the assistant.',
 				error: 'Something went wrong. Please try again.',
 				ended: 'Call ended.',
+				sent: 'Your request was sent. The team will follow up by email.',
+				saved: 'Your request was saved. Please also use the contact page if you need a reply soon.',
 			},
 		};
 		const script = config.chat || settings.voice ? embedScript(base, settings) : '/* The assistant is turned off. */\n';

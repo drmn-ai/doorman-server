@@ -256,7 +256,7 @@ form svg { width: 18px; height: 18px; }
 				const res = await fetch( cfg.rest + 'chat', {
 					method: 'POST',
 					headers: { 'Content-Type': 'application/json' },
-					body: JSON.stringify( { messages: messages, conversation: this.chatId } ),
+					body: JSON.stringify( { messages: messages, conversation: this.chatId, page: location.href } ),
 				} );
 				const data = await res.json();
 				const reply = data.reply || data.message || t.error;
@@ -266,9 +266,7 @@ form svg { width: 18px; height: 18px; }
 				if ( data.reply && ! data.unavailable ) {
 					this.history.push( { role: 'assistant', content: reply } );
 				}
-				if ( data.request && t.sent ) {
-					this.add( 'note', t.sent );
-				}
+				this.noteLead( data );
 			} catch ( err ) {
 				typing.className = 'note';
 				typing.textContent = t.error;
@@ -456,6 +454,8 @@ form svg { width: 18px; height: 18px; }
 				call.bubble = null;
 			} else if ( type === 'response.function_call_arguments.done' && ev.name === 'search_site' ) {
 				this.searchSite( call, ev );
+			} else if ( type === 'response.function_call_arguments.done' && ev.name === 'capture_lead' ) {
+				this.captureLead( call, ev );
 			} else if ( type === 'error' ) {
 				this.add( 'note', t.error );
 			}
@@ -528,6 +528,11 @@ form svg { width: 18px; height: 18px; }
 			if ( ! fn || fn.client_side === false || typeof fn.id !== 'string' || typeof fn.name !== 'string' ) {
 				return;
 			}
+			if ( fn.name === 'capture_lead' ) {
+				const data = await this.submitLead( parseArgs( fn.arguments ) );
+				this.answerFunction( call, fn, JSON.stringify( leadOutput( data ) ) );
+				return;
+			}
 			if ( fn.name !== 'search_site' ) {
 				this.answerFunction( call, fn, JSON.stringify( { error: 'Unknown tool.' } ) );
 				return;
@@ -570,6 +575,48 @@ form svg { width: 18px; height: 18px; }
 				call.ws.send( JSON.stringify( { type: 'conversation.item.create', item: { type: 'function_call_output', call_id: ev.call_id, output: JSON.stringify( output ) } } ) );
 				call.ws.send( JSON.stringify( { type: 'response.create' } ) );
 			}
+		}
+
+		async captureLead( call, ev ) {
+			const data = await this.submitLead( parseArgs( ev.arguments ) );
+			if ( call.ws && call.ws.readyState === 1 ) {
+				call.ws.send( JSON.stringify( { type: 'conversation.item.create', item: { type: 'function_call_output', call_id: ev.call_id, output: JSON.stringify( leadOutput( data ) ) } } ) );
+				call.ws.send( JSON.stringify( { type: 'response.create' } ) );
+			}
+		}
+
+		/** Shows a confirmation when a handoff was stored, and returns what the voice model should say. */
+		noteLead( data ) {
+			if ( ! data || ! data.saved ) {
+				return;
+			}
+			if ( data.delivered && t.sent ) {
+				this.add( 'note', t.sent );
+			} else if ( t.saved ) {
+				this.add( 'note', t.saved );
+			}
+		}
+
+		async submitLead( args ) {
+			let data = { ok: false, saved: false, delivered: false, message: t.error };
+			try {
+				const res = await fetch( cfg.rest + 'leads', {
+					method: 'POST',
+					headers: { 'Content-Type': 'application/json' },
+					body: JSON.stringify( {
+						email: args.email || '',
+						name: args.name || '',
+						phone: args.phone || '',
+						summary: args.summary || '',
+						page: location.href,
+						channel: 'voice',
+					} ),
+				} );
+				const body = await res.json();
+				data = body && typeof body === 'object' ? body : data;
+			} catch ( err ) {}
+			this.noteLead( data );
+			return data;
 		}
 
 		play( call, base64 ) {
@@ -634,6 +681,25 @@ form svg { width: 18px; height: 18px; }
 		const bytes = new Uint8Array( 16 );
 		crypto.getRandomValues( bytes );
 		return Array.from( bytes, ( b ) => b.toString( 16 ).padStart( 2, '0' ) ).join( '' );
+	}
+
+	function parseArgs( raw ) {
+		try {
+			const text = typeof raw === 'string' ? ( raw || '{}' ) : JSON.stringify( raw || {} );
+			const value = JSON.parse( text );
+			return value && typeof value === 'object' ? value : {};
+		} catch ( err ) {
+			return {};
+		}
+	}
+
+	function leadOutput( data ) {
+		return {
+			ok: !!( data && data.ok ),
+			saved: !!( data && data.saved ),
+			delivered: !!( data && data.delivered ),
+			message: ( data && data.message ) || t.error,
+		};
 	}
 
 	function esc( s ) {

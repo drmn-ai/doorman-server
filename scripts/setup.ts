@@ -104,6 +104,7 @@ async function check(given: string | undefined): Promise<number> {
 				: `xai (${s.ai.voice_name})`;
 		console.log(`    voice         ${voiceLine}`);
 		console.log(`    instructions  ${s.instructions === '' ? dim('default voice') : `${s.instructions.length} characters`}`);
+		console.log(`    leads         ${leadSummary(s)}`);
 		console.log('');
 	}
 	const keys = [...new Set(sites.flatMap((s) => [s.ai.api_key_env, ...(s.voice && s.voice_provider === 'deepgram' ? ['DEEPGRAM_API_KEY'] : [])]))];
@@ -155,7 +156,14 @@ async function guide(): Promise<void> {
 	console.log('                    ai.api_key_env. Deepgram voice does not use this key.');
 	console.log(`  ${cyan('DEEPGRAM_API_KEY')}  only when voice uses Deepgram. Set voice_provider to "deepgram"`);
 	console.log('                    on a site, or DOORMAN_VOICE_PROVIDER=deepgram. The key stays on the server.');
-	console.log('                    It pairs with whatever chat provider the site already uses.\n');
+	console.log('                    It pairs with whatever chat provider the site already uses.');
+	console.log(`  ${cyan('RESEND_API_KEY')}     optional. With DOORMAN_LEAD_FROM, emails each captured lead to the`);
+	console.log('                    site owner. Leads are stored either way.');
+	console.log(`  ${cyan('DOORMAN_LEAD_FROM')}  the From address Resend sends with, such as`);
+	console.log('                    Doorman <leads@your-domain.com>. The domain must be verified in Resend.');
+	console.log(`  ${cyan('DOORMAN_LEAD_EMAIL')} optional inbox used when a site does not set leads.owner_email.`);
+	console.log(`  ${cyan('DOORMAN_LEAD_WEBHOOK_URL')}  optional. A site's leads.webhook_url wins.`);
+	console.log(`  ${cyan('DOORMAN_LEAD_WEBHOOK_SECRET')}  optional HMAC secret for that webhook.\n`);
 
 	console.log(bold('Then, for each site'));
 	for (const s of parsed) {
@@ -203,6 +211,20 @@ async function askSite(ask: Prompter, others: SiteAnswers[]): Promise<SiteAnswer
 		instructions,
 		voice,
 	};
+}
+
+function leadSummary(s: SiteConfig): string {
+	if (!s.leads.enabled) {
+		return 'off';
+	}
+	const parts = ['on, saved in the database'];
+	if (s.leads.owner_email !== '') {
+		parts.push(`email ${s.leads.owner_email}`);
+	}
+	if (s.leads.webhook_url !== '') {
+		parts.push('webhook set');
+	}
+	return parts.join(', ');
 }
 
 function printVar(name: string, value: string, why: string): void {

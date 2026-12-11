@@ -21,6 +21,9 @@ test('a site needs only id, domain, website and name; the rest takes the default
 	assert.equal(site.description, 'Questions about Acme. It gives information only and cannot book, sign up, or change anything.');
 	assert.equal(site.instructions, '');
 	assert.equal(site.chat && site.voice && site.agents, true);
+	assert.equal(site.leads.enabled, true);
+	assert.equal(site.leads.owner_email, '');
+	assert.equal(site.leads.webhook_url, '');
 	assert.equal(site.voice_provider, 'xai');
 	assert.equal(site.deepgram.voice, 'aura-2-thalia-en');
 	assert.equal(site.deepgram.listen_model, 'nova-3');
@@ -83,6 +86,14 @@ test('a mistake throws and names the site and the field', () => {
 		[[{ ...MINIMAL, voice_provider: 'deepgram', deepgram: { endpoint: 'https://api.eu.deepgram.com/v1/agent/converse' } }], /deepgram.endpoint must start with wss:\/\//],
 		[[{ ...MINIMAL, voice_provider: 'deepgram', deepgram: { think_provider: 'aws_bedrock' } }], /deepgram.think_provider must be one of/],
 		[[{ ...MINIMAL, voice_provider: 'deepgram', deepgram: { voice: '' } }], /deepgram.voice must be a single line/],
+		[[{ ...MINIMAL, leads: 'yes' }], /leads must be an object/],
+		[[{ ...MINIMAL, leads: { enabled: 'yes' } }], /leads.enabled must be true or false/],
+		[[{ ...MINIMAL, leads: { owner_email: 'not-an-email' } }], /leads.owner_email must be an email address/],
+		[[{ ...MINIMAL, leads: { owner_email: 'owner@acme.test\nBcc: evil@evil.test' } }], /leads.owner_email must be an email address/],
+		[[{ ...MINIMAL, leads: { webhook_url: 'http://hooks.acme.test/lead' } }], /leads.webhook_url must start with https:\/\//],
+		[[{ ...MINIMAL, leads: { webhook_url: 'https://user:pass@hooks.acme.test/lead' } }], /must not include a username or password/],
+		[[{ ...MINIMAL, leads: { webhook_url: 'https://127.0.0.1/lead' } }], /must be a public https:\/\/ address/],
+		[[{ ...MINIMAL, leads: { webhook_secret_env: 'the secret itself' } }], /webhook_secret_env must be an environment variable name/],
 		[[{ ...MINIMAL, limits: { daily_replies: 0 } }], /limits.daily_replies must be a whole number/],
 		[[{ ...MINIMAL, ai: 'grok' }], /ai must be an object/],
 		[[{ ...MINIMAL, color: 'navy' }], /color must be a hex color/],
