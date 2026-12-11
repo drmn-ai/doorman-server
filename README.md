@@ -12,7 +12,7 @@ Install guides: [drmn.ai/docs](https://drmn.ai/docs) and [doorman-install.md](ht
 
 ## License
 
-Apache License 2.0. See [LICENSE](LICENSE). Copyright 2026 Arnaud C. Budkiewicz.
+Apache License 2.0. See [LICENSE](LICENSE). Copyright 2026 Arnaud Budkiewicz.
 
 ## Architecture
 
@@ -21,7 +21,7 @@ Apache License 2.0. See [LICENSE](LICENSE). Copyright 2026 Arnaud C. Budkiewicz.
 - **Vercel** runs it. `vercel.json` builds with `npm ci` and `npm run typecheck`, serves `public/`, and sends every path except `/assets/*` to `api/index.ts` (60s). `api/maintain.ts` is a private scheduled function with no public URL. It runs at 10:17 UTC (`17 10 * * *`): recrawl, close conversations idle for a day, delete closed ones after 90 days, and drop expired cache rows.
 - **Postgres** holds sessions, conversations, pages, and rate-limit counters. The driver uses `prepare: false`, so a pooled URL works. Tables are created on the first request and by `npm run migrate`. There is no migrations directory. The schema is `SCHEMA` in `src/store.ts`.
 
-Chat calls an OpenAI-compatible `POST {base_url}/chat/completions`. The example site uses xAI (`https://api.x.ai/v1`, `grok-4.7`, `reasoning_effort: low`). Voice calls `POST {base_url}/realtime/client_secrets` and opens `wss://{host}/v1/realtime`. Another host works for chat when it speaks that chat API. Leave the voice settings unless that host implements the same voice API.
+Chat calls an OpenAI-compatible `POST {base_url}/chat/completions`. The example site uses xAI (`https://api.x.ai/v1`, `grok-4.7`, `reasoning_effort: low`). Voice is a separate choice. The default is xAI: `POST {base_url}/realtime/client_secrets`, then `wss://{host}/v1/realtime`. Set `voice_provider` to `deepgram` to use [Deepgram's Voice Agent](https://developers.deepgram.com/docs/build-a-voice-agent) instead. Another host works for chat when it speaks that chat API. Leave the xAI voice settings unless that host implements the same voice API.
 
 The server does not capture leads, sign-ins, or orders. It gives information from public pages. It cannot book, sign up, or change accounts.
 
@@ -50,7 +50,7 @@ Copy [`.env.example`](.env.example) to `.env` for a local run. `.gitignore` igno
 
 `DOORMAN_ALLOW_PRIVATE=1` is local only. It lets the crawler and other outbound fetches use loopback and private addresses. Never set it in production.
 
-`DOORMAN_AI_BASE_URL` points chat and voice at a stand-in base URL for a local test. It must use `https://` unless `DOORMAN_ALLOW_PRIVATE=1` is set. Do not use the stand-in in production.
+`DOORMAN_AI_BASE_URL` points chat, and xAI voice, at a stand-in base URL for a local test. It must use `https://` unless `DOORMAN_ALLOW_PRIVATE=1` is set. It does not change a Deepgram voice endpoint. Do not use the stand-in in production.
 
 Relative imports keep a `.ts` extension. Node 22.18 and later strip types and load those files as they are. `rewriteRelativeImportExtensions` in `tsconfig.json` is for the Vercel build, which compiles traced `.ts` files to `.js`. Do not remove it, and do not strip the `.ts` extensions from relative imports.
 
@@ -79,9 +79,45 @@ Set `DOORMAN_SITES` to a JSON array with one object per site. The fields are `Si
 - `website` is the origin the crawler reads, with a trailing slash. It must use `https://`, like `origins` and `ai.base_url`; `http://` is accepted only with `DOORMAN_ALLOW_PRIVATE=1`, for a local run.
 - `origins` are the exact `Origin` values allowed to call `/v1/*` (scheme and host, no path, no trailing slash). The default is the origin of `website` alone.
 - Brand voice: `instructions`, `assistant_name`, `description`, `text.title`, `text.greeting`. Leave `instructions` out for the default voice: a short, friendly assistant that answers only from the pages it was given.
-- `ai`, `limits` and `text` take only the fields you change. The rest keep the defaults in `src/sites.ts` (xAI `grok-4.7`, voice `eve`, key in `XAI_API_KEY`, 500 replies a day).
+- `ai`, `limits`, `text` and `deepgram` take only the fields you change. The rest keep the defaults in `src/sites.ts` (xAI `grok-4.7`, xAI voice `eve`, key in `XAI_API_KEY`, 500 replies a day).
+- Voice provider: omit `voice_provider`, or set it to `xai`, and voice stays on xAI. Set `voice_provider` to `deepgram` to use Deepgram for calls. `DOORMAN_VOICE_PROVIDER` is the deployment default when a site omits the field. A site's own value wins. Chat is unchanged either way.
 
 A host that is not a site's `domain` and not in `DOORMAN_ALIASES` gets HTTP 404. A call whose `Origin` is not in `origins` gets HTTP 403.
+
+### Voice providers
+
+Voice is off when `voice` is false, or when that provider's key is missing. The widget then has no microphone button. Text chat keeps using `ai.base_url`, `ai.model`, and `ai.api_key_env`.
+
+**xAI (default).** `POST /v1/voice/session` calls `{ai.base_url}/realtime/client_secrets` and returns `provider: "xai"`, a short-lived token, and the realtime session (voice `ai.voice_name`, default `eve`). The widget opens `wss://{host}/v1/realtime` with the `xai-client-secret.` subprotocol. Same limits as before: 4 sessions per 10 minutes per visitor, `limits.daily_voice` per day (default 40), and `limits.voice_minutes` per call (default 5).
+
+**Deepgram.** Set `voice_provider` to `deepgram` and put the key in `DEEPGRAM_API_KEY`. Do not put the key in `DOORMAN_SITES`. The session endpoint exchanges it at `POST https://api.deepgram.com/v1/auth/grant` (`Authorization: Token …`) for a JWT of about 30 seconds with `usage::write` for `/agent`. The response tells the widget to open the Voice Agent socket with subprotocols `bearer` and that token. The socket stays open after the token expires. The browser is given the Settings message and nothing else: no key, no grant URL, no model credentials.
+
+Defaults, in `src/sites.ts` and overridable per site or with the environment variables below:
+
+| Setting | Default | Site field | Environment |
+| --- | --- | --- | --- |
+| Voice | `aura-2-thalia-en` (Aura, speak version `v1`) | `deepgram.voice` | `DEEPGRAM_VOICE` |
+| Speech-to-text | `nova-3` | `deepgram.listen_model` | `DEEPGRAM_LISTEN_MODEL` |
+| Think provider | `open_ai` (a Deepgram-managed model, so no second key) | `deepgram.think_provider` | `DEEPGRAM_THINK_PROVIDER` |
+| Think model | `gpt-4o-mini` | `deepgram.think_model` | `DEEPGRAM_THINK_MODEL` |
+| WebSocket | `wss://agent.deepgram.com/v1/agent/converse` | `deepgram.endpoint` | `DEEPGRAM_ENDPOINT` |
+
+A site field wins over the environment variable. Think providers are the managed ones: `deepgram`, `open_ai`, `anthropic`, `google`, `groq`, `nvidia`. `aws_bedrock` is rejected because it would put cloud credentials in the browser.
+
+The socket URL has to be `wss://` with a path and no user, password, query, or fragment. Regional Voice Agent URLs are `wss://api.us.deepgram.com/v1/agent/converse`, and the same for `eu`, `au`, and `in`. A token for those hosts is minted on that same host. Any other socket, including a proxy you run, still mints the token on `api.deepgram.com`, so the key is not sent to that proxy.
+
+Audio is 16-bit PCM at 24 kHz, which is what the widget records and plays. The agent greets with `text.greeting`, speaks from the same voice instructions as xAI, and can call `search_site`. The widget sends `KeepAlive` every 8 seconds only while the microphone is not streaming, stops playback on `UserStartedSpeaking`, and answers `FunctionCallRequest` with `FunctionCallResponse`. A `FunctionCallCancelled` gets no answer.
+
+```json
+{
+  "id": "acme",
+  "domain": "agent.acme.com",
+  "website": "https://www.acme.com/",
+  "name": "Acme",
+  "voice_provider": "deepgram",
+  "deepgram": { "endpoint": "wss://api.eu.deepgram.com/v1/agent/converse" }
+}
+```
 
 If `DOORMAN_SITES` is not valid, the server does not start: the error names the site and the field. A one-line JSON value is easiest to paste into the Vercel dashboard (Project, Settings, Environment Variables), as the value itself with no quotes around it. Keys stay in their own variables; never put a key in `DOORMAN_SITES`. Redeploy after you change it.
 
@@ -106,7 +142,9 @@ Production environment variables (set in the dashboard under Settings, Environme
 | --- | --- |
 | `DOORMAN_SITES` | JSON list of the sites this deployment answers for. See [Configure the site](#configure-the-site). |
 | `DATABASE_URL` | Postgres URL for this project only. `POSTGRES_URL` is the fallback. |
-| `XAI_API_KEY` | Provider key named by `ai.api_key_env` (default `XAI_API_KEY`). |
+| `XAI_API_KEY` | Provider key named by `ai.api_key_env` (default `XAI_API_KEY`). Chat uses it. xAI voice uses it too. |
+| `DEEPGRAM_API_KEY` | Deepgram key, only when voice uses Deepgram. The browser never receives it. |
+| `DOORMAN_VOICE_PROVIDER` | Optional. `xai` (default) or `deepgram`, for sites that don't set `voice_provider`. |
 | `VISITOR_SALT` | Long random secret. `openssl rand -hex 32`. |
 | `DOORMAN_ALIASES` | JSON of extra hosts to site id. Include the `*.vercel.app` host, for example `{"doorman-server.vercel.app":"example"}`. Use the real project host. |
 | `DOORMAN_POSITION` | One of the five positions below. Default `bottom-right`. |
@@ -253,4 +291,4 @@ Expect:
 - Main-site `poppy.json`: HTTP 200 when you published that file. Skip the check when you left an existing file in place.
 - Chat: HTTP 200 and a JSON `reply` string. The first reply can be the unavailable sentence if the crawl has not finished or the key is missing. A 403 means `Origin` is not in `origins`.
 
-Do not call `/v1/voice/session` in a loop, and do not print a voice token. A voice token lasts about 120 seconds.
+Do not call `/v1/voice/session` in a loop, and do not print a voice token. An xAI voice token lasts about 120 seconds. A Deepgram token lasts about 30 seconds and is only for opening the socket; the call keeps going after it expires.

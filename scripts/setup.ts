@@ -79,10 +79,16 @@ async function check(given: string | undefined): Promise<number> {
 		console.log(`    widget on     ${s.origins.join(', ')}`);
 		console.log(`    offers        ${features}`);
 		console.log(`    AI            ${s.ai.model} at ${s.ai.base_url}, key in ${s.ai.api_key_env}`);
+		const voiceLine = !s.voice
+			? 'off'
+			: s.voice_provider === 'deepgram'
+				? `deepgram (${s.deepgram.voice}, ${s.deepgram.listen_model})`
+				: `xai (${s.ai.voice_name})`;
+		console.log(`    voice         ${voiceLine}`);
 		console.log(`    instructions  ${s.instructions === '' ? dim('default voice') : `${s.instructions.length} characters`}`);
 		console.log('');
 	}
-	const keys = [...new Set(sites.map((s) => s.ai.api_key_env))];
+	const keys = [...new Set(sites.flatMap((s) => [s.ai.api_key_env, ...(s.voice && s.voice_provider === 'deepgram' ? ['DEEPGRAM_API_KEY'] : [])]))];
 	const missing = keys.filter((k) => !process.env[k]);
 	if (fromEnv !== undefined && given === undefined && missing.length > 0) {
 		console.log(`  ${dim(`Not set here: ${missing.join(', ')}. Set ${missing.length === 1 ? 'it' : 'them'} in Vercel next to DOORMAN_SITES.`)}`);
@@ -126,7 +132,10 @@ async function guide(): Promise<void> {
 	console.log(bold('You also need'));
 	console.log(`  ${cyan('DATABASE_URL')}   a Postgres database for this project only. Connecting a Neon database`);
 	console.log('                 to the project in Vercel (Storage) sets it for you.');
-	console.log(`  ${cyan('XAI_API_KEY')}    your xAI API key, from console.x.ai.\n`);
+	console.log(`  ${cyan('XAI_API_KEY')}       your xAI API key, from console.x.ai. Chat uses it, and so does voice`);
+	console.log('                    unless you choose Deepgram.');
+	console.log(`  ${cyan('DEEPGRAM_API_KEY')}  only when voice uses Deepgram. Set voice_provider to "deepgram"`);
+	console.log('                    on a site, or DOORMAN_VOICE_PROVIDER=deepgram. The key stays on the server.\n');
 
 	console.log(bold('Then, for each site'));
 	for (const s of parsed) {

@@ -21,6 +21,12 @@ test('a site needs only id, domain, website and name; the rest takes the default
 	assert.equal(site.description, 'Questions about Acme. It gives information only and cannot book, sign up, or change anything.');
 	assert.equal(site.instructions, '');
 	assert.equal(site.chat && site.voice && site.agents, true);
+	assert.equal(site.voice_provider, 'xai');
+	assert.equal(site.deepgram.voice, 'aura-2-thalia-en');
+	assert.equal(site.deepgram.listen_model, 'nova-3');
+	assert.equal(site.deepgram.think_provider, 'open_ai');
+	assert.equal(site.deepgram.think_model, 'gpt-4o-mini');
+	assert.equal(site.deepgram.endpoint, 'wss://agent.deepgram.com/v1/agent/converse');
 	assert.equal(site.ai.model, 'grok-4.7');
 	assert.equal(site.ai.api_key_env, 'XAI_API_KEY');
 	assert.equal(site.limits.daily_replies, 500);
@@ -72,6 +78,11 @@ test('a mistake throws and names the site and the field', () => {
 		[[{ ...MINIMAL, origins: ['https://www.acme.test/'] }], /origins has "https:\/\/www.acme.test\/"/],
 		[[{ ...MINIMAL, origins: 'https://www.acme.test' }], /origins must be a list/],
 		[[{ ...MINIMAL, voice: 'yes' }], /voice must be true or false/],
+		[[{ ...MINIMAL, voice_provider: 'openai' }], /voice_provider must be xai or deepgram/],
+		[[{ ...MINIMAL, deepgram: 'aura' }], /deepgram must be an object/],
+		[[{ ...MINIMAL, deepgram: { endpoint: 'https://api.eu.deepgram.com/v1/agent/converse' } }], /deepgram.endpoint must start with wss:\/\//],
+		[[{ ...MINIMAL, deepgram: { think_provider: 'aws_bedrock' } }], /deepgram.think_provider must be one of/],
+		[[{ ...MINIMAL, deepgram: { voice: '' } }], /deepgram.voice must be a single line/],
 		[[{ ...MINIMAL, limits: { daily_replies: 0 } }], /limits.daily_replies must be a whole number/],
 		[[{ ...MINIMAL, ai: 'grok' }], /ai must be an object/],
 		[[{ ...MINIMAL, color: 'navy' }], /color must be a hex color/],

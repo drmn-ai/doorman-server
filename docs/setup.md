@@ -36,7 +36,7 @@ It asks a few questions, checks each answer with the same rules the server uses 
 | Widget allowed on | The addresses of the pages that may show the widget, scheme and host only. For `acme-coffee.example` or `www.acme-coffee.example`, the suggestion covers both; for another subdomain, such as `shop.acme-coffee.example`, it suggests that host alone. List every host where the widget appears, and only hosts you run: a page on any other host gets HTTP 403. | `https://acme-coffee.example https://www.acme-coffee.example` |
 | Greeting | The first line visitors see. | `Hi! Ask me anything about Acme Coffee.` |
 | Instructions | Optional, one line: how the assistant should speak. Leave it blank for the default: short, friendly, and answering only from your pages. | `Answer warmly, in a few sentences.` |
-| Offer voice as well as chat? | Voice uses the same key and adds a microphone button. | `Y` |
+| Offer voice as well as chat? | Voice adds a microphone button. It uses the xAI key unless you choose Deepgram in step 4. | `Y` |
 | Add another site? | One deployment can answer for several sites, each on its own agent address. | `n` |
 | Vercel project address | Optional. Your project's `*.vercel.app` address, so it answers before DNS is ready. You can come back for it once the project exists (step 2). | `acme-doorman.vercel.app` |
 
@@ -79,11 +79,14 @@ Open **Settings → Environment Variables** and add each of these for **Producti
 | `DOORMAN_SITES` | From the form. Paste it exactly as printed, starting with `[`, with no quotes around it. |
 | `DOORMAN_ALIASES` | From the form, or the line you wrote in step 2. |
 | `VISITOR_SALT` | From the form. Mark it **Sensitive**. |
-| `XAI_API_KEY` | Your xAI API key. Mark it **Sensitive**. |
+| `XAI_API_KEY` | Your xAI API key. Mark it **Sensitive**. Chat uses it, and so does voice unless you choose Deepgram. |
+| `DEEPGRAM_API_KEY` | Only for Deepgram voice. Mark it **Sensitive**. Leave it out to keep voice on xAI. |
 | `DATABASE_URL` | Already there if Neon set it in step 3. |
 | `DOORMAN_POSITION` | Optional. Where the widget button sits: `bottom-right` (default), `bottom-left`, `bottom-center`, `middle-right` or `middle-left`. |
 
 Never set `DOORMAN_ALLOW_PRIVATE`, `DOORMAN_DOMAIN` or `DOORMAN_AI_BASE_URL` on Vercel: they're for a local run.
+
+To use Deepgram for voice instead of xAI, set `DEEPGRAM_API_KEY` and either `DOORMAN_VOICE_PROVIDER` to `deepgram` or `"voice_provider": "deepgram"` on a site inside `DOORMAN_SITES`. Chat still uses `XAI_API_KEY`. The Deepgram key stays on the server: the browser gets a token that lasts about 30 seconds and is only used to open the call. Optional fields (`deepgram.voice`, `deepgram.listen_model`, `deepgram.think_provider`, `deepgram.think_model`, `deepgram.endpoint`) and the matching `DEEPGRAM_*` variables are in [Configure the site](../README.md#voice-providers). The defaults are Aura voice `aura-2-thalia-en`, speech-to-text `nova-3`, and think model `gpt-4o-mini` on Deepgram's managed OpenAI provider. A regional socket looks like `wss://api.eu.deepgram.com/v1/agent/converse`.
 
 From a terminal instead, after `npx vercel link`:
 
@@ -92,6 +95,7 @@ npx vercel env add DOORMAN_SITES production    # paste the value when asked
 npx vercel env add DOORMAN_ALIASES production
 npx vercel env add VISITOR_SALT production
 npx vercel env add XAI_API_KEY production
+npx vercel env add DEEPGRAM_API_KEY production   # only when voice uses Deepgram
 ```
 
 Not sure a value is right? Check it before you save it:
