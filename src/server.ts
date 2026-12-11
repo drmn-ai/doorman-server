@@ -1,7 +1,9 @@
 /**
  * Runs the service on your own computer, for testing: `npm run dev`. Set DATABASE_URL, and
  * DOORMAN_DOMAIN to the host and port you'll open (for example `localhost:8443`) to serve the
- * first site there, and DOORMAN_AI_BASE_URL to try it against a stand-in AI provider. With TLS_CERT and TLS_KEY set, it serves HTTPS, which the protocol needs.
+ * first site there, and DOORMAN_AI_BASE_URL to try chat, and xAI voice, against a stand-in provider.
+ * That stand-in leaves a Deepgram voice endpoint as it is. With TLS_CERT and TLS_KEY set, it serves
+ * HTTPS, which the protocol needs.
  */
 import { createServer as createHttp, type IncomingMessage, type ServerResponse } from 'node:http';
 import { createServer as createHttps } from 'node:https';

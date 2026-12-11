@@ -15,6 +15,7 @@ import { BudgetedBrain, Limits, visitor } from './limits.ts';
 import { siteForHost, type SiteConfig } from './sites.ts';
 import type { Cache, Db } from './store.ts';
 import { postJson, safeGet } from './http.ts';
+import { DEEPGRAM_SAMPLE_RATE, deepgramProtocols, deepgramSettings, grantDeepgramToken } from './voice/deepgram.ts';
 
 export interface AppDeps {
 	db: Db;
@@ -304,11 +305,27 @@ export function createApp(deps: AppDeps): Hono {
 		return json(c, 200, { reply: reply || s.config.text.unavailable }, widgetHeaders(origin));
 	});
 
+	/** True when this site's voice provider has a key. The Deepgram key is never the chat key. */
+	function voiceReady(s: Site): boolean {
+		if (!s.config.voice) {
+			return false;
+		}
+		if (s.config.voice_provider === 'deepgram') {
+			return (env.DEEPGRAM_API_KEY ?? '').trim() !== '';
+		}
+		return s.apiKey !== '';
+	}
+
+	/** The instructions both voice providers speak from, including the site-search tool. */
+	async function voiceInstructions(s: Site): Promise<string> {
+		return (await s.brain.system({ channel: 'voice' })) + "\n\nUse the search_site tool to look up anything the site information above doesn't answer.";
+	}
+
 	/** Gives the widget a short-lived token so the browser can open its own connection to the voice API. */
 	app.post('/v1/voice/session', async (c) => {
 		const s = current(c);
 		const origin = allowedOrigin(c);
-		if (!s.config.voice || s.apiKey === '') {
+		if (!voiceReady(s)) {
 			return fail(c, 404, 'Voice is turned off.', origin);
 		}
 		if (origin === null) {
@@ -318,6 +335,23 @@ export function createApp(deps: AppDeps): Hono {
 		if (!(await s.limits.allow(`voice_${visitor(clientIp(c))}`, 4, 600))
 			|| !(await s.limits.allow(`voice_${Limits.today()}`, s.config.limits.daily_voice, 86400))) {
 			return fail(c, 429, unavailable, origin);
+		}
+		const max_seconds = 60 * Math.max(1, s.config.limits.voice_minutes);
+		const instructions = await voiceInstructions(s);
+		if (s.config.voice_provider === 'deepgram') {
+			const token = await grantDeepgramToken(deps.post ?? postJson, env.DEEPGRAM_API_KEY ?? '', s.config.deepgram.endpoint);
+			if (token === null) {
+				return fail(c, 502, unavailable, origin);
+			}
+			return json(c, 200, {
+				provider: 'deepgram',
+				url: s.config.deepgram.endpoint,
+				token,
+				protocols: deepgramProtocols(token),
+				max_seconds,
+				sample_rate: DEEPGRAM_SAMPLE_RATE,
+				settings: deepgramSettings(s.config.deepgram, instructions, s.config.text.greeting),
+			}, widgetHeaders(origin));
 		}
 		const base = s.config.ai.base_url.replace(/\/+$/, '');
 		const response = await (deps.post ?? postJson)(`${base}/realtime/client_secrets`, { Authorization: `Bearer ${s.apiKey}` }, { expires_after: { seconds: 120 } }, 15000);
@@ -332,12 +366,13 @@ export function createApp(deps: AppDeps): Hono {
 		}
 		const audio = { format: { type: 'audio/pcm', rate: 24000 } };
 		return json(c, 200, {
+			provider: 'xai',
 			url: `wss://${new URL(base).host}/v1/realtime?model=${encodeURIComponent(s.config.ai.voice_model)}`,
 			token,
-			max_seconds: 60 * Math.max(1, s.config.limits.voice_minutes),
+			max_seconds,
 			session: {
 				voice: s.config.ai.voice_name,
-				instructions: (await s.brain.system({ channel: 'voice' })) + "\n\nUse the search_site tool to look up anything the site information above doesn't answer.",
+				instructions,
 				turn_detection: { type: 'server_vad' },
 				audio: { input: audio, output: audio },
 				tools: [{
@@ -369,13 +404,13 @@ export function createApp(deps: AppDeps): Hono {
 
 	/** The script a site adds to its pages: it configures the widget and loads it. */
 	app.get('/embed.js', (c) => {
-		const { config, apiKey } = current(c);
+		const { config } = current(c);
 		const base = `https://${config.domain}`;
 		const settings = {
 			rest: `${base}/v1/`,
 			worklet: versionedAsset(base, 'mic-worklet.js', WORKLET_VERSION),
 			chat: config.chat,
-			voice: config.voice && apiKey !== '',
+			voice: voiceReady(current(c)),
 			position: widgetPosition(env.DOORMAN_POSITION),
 			color: /^#[0-9a-f]{3,8}$/i.test(config.color) ? config.color : '#1f2937',
 			text: {

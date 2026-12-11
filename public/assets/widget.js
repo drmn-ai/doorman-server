@@ -208,12 +208,46 @@ form svg { width: 18px; height: 18px; }
 				return;
 			}
 			this.input.value = '';
+			if ( this.call ) {
+				// Voice text stays out of the chat history. A later chat must not resend it to another provider.
+				// Queue it until the voice agent can take it, in the order it was typed.
+				const ready = this.call.ws && this.call.ws.readyState === 1 && ( this.call.provider !== 'deepgram' || this.call.ready );
+				if ( ready ) {
+					this.add( 'me', text );
+					this.sendVoiceText( this.call, text );
+				} else {
+					this.call.queued.push( text );
+				}
+				return;
+			}
 			this.add( 'me', text );
 			this.history.push( { role: 'user', content: text } );
-			if ( this.call && this.call.ws.readyState === 1 ) {
-				// During a call, typed text goes to the voice agent.
-				this.call.ws.send( JSON.stringify( { type: 'conversation.item.create', item: { type: 'message', role: 'user', content: [ { type: 'input_text', text } ] } } ) );
-				this.call.ws.send( JSON.stringify( { type: 'response.create' } ) );
+			this.postChat();
+		}
+
+		/** Sends the current chat history. */
+		postChat() {
+			this.postMessages( chatWindow( this.history ) );
+		}
+
+		/**
+		 * A call ended before it took these lines. Put them back in the box so the visitor
+		 * can send them as chat or delete them. Nothing is posted on its own.
+		 */
+		returnToVisitor( queued ) {
+			let rest = queued.slice();
+			while ( rest.length && rest.join( '\n' ).length > 2000 ) {
+				rest = rest.slice( 1 );
+			}
+			const text = rest.join( '\n' );
+			if ( this.input && text ) {
+				this.input.value = text;
+			}
+			this.add( 'note', t.error );
+		}
+
+		async postMessages( messages ) {
+			if ( this.busy || ! cfg.chat || ! messages.length ) {
 				return;
 			}
 			this.busy = true;
@@ -222,7 +256,7 @@ form svg { width: 18px; height: 18px; }
 				const res = await fetch( cfg.rest + 'chat', {
 					method: 'POST',
 					headers: { 'Content-Type': 'application/json' },
-					body: JSON.stringify( { messages: chatWindow( this.history ), conversation: this.chatId } ),
+					body: JSON.stringify( { messages: messages, conversation: this.chatId } ),
 				} );
 				const data = await res.json();
 				const reply = data.reply || data.message || t.error;
@@ -246,50 +280,161 @@ form svg { width: 18px; height: 18px; }
 		// ------------------------------------------------------------ voice
 
 		async startCall() {
-			const call = ( this.call = { nodes: [], playing: [], playAt: 0 } );
+			const call = ( this.call = { nodes: [], playing: [], playAt: 0, provider: 'xai', pending: [], queued: [], cancelled: {} } );
 			this.talk.classList.add( 'live' );
 			this.talk.querySelector( 'span' ).textContent = t.stop;
 			const status = this.add( 'note', t.connecting );
 			try {
 				call.stream = await navigator.mediaDevices.getUserMedia( { audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } } );
 			} catch ( err ) {
+				if ( this.call !== call ) {
+					return;
+				}
 				status.textContent = t.mic;
 				return this.endCall( true );
+			}
+			if ( this.call !== call ) {
+				this.dropCall( call );
+				return;
 			}
 			try {
 				const res = await fetch( cfg.rest + 'voice/session', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' } );
 				const data = await res.json();
+				if ( this.call !== call ) {
+					this.dropCall( call );
+					return;
+				}
 				if ( ! res.ok ) {
 					status.textContent = data.message || t.error;
 					return this.endCall( true );
 				}
+				call.provider = data.provider === 'deepgram' ? 'deepgram' : 'xai';
+				call.ctx = new AudioContext( { sampleRate: data.sample_rate || RATE } );
+				await call.ctx.audioWorklet.addModule( cfg.worklet );
 				if ( this.call !== call ) {
+					this.dropCall( call );
 					return;
 				}
-				call.ctx = new AudioContext( { sampleRate: RATE } );
-				await call.ctx.audioWorklet.addModule( cfg.worklet );
-				const ws = ( call.ws = new WebSocket( data.url, [ 'xai-client-secret.' + data.token ] ) );
-				ws.onopen = () => {
-					ws.send( JSON.stringify( { type: 'session.update', session: data.session } ) );
-					const source = call.ctx.createMediaStreamSource( call.stream );
-					const mic = new AudioWorkletNode( call.ctx, 'doorman-ai-mic' );
-					mic.port.onmessage = ( e ) => {
-						if ( ws.readyState === 1 ) {
-							ws.send( JSON.stringify( { type: 'input_audio_buffer.append', audio: toBase64( e.data ) } ) );
-						}
-					};
-					source.connect( mic );
-					call.nodes.push( source, mic );
-					status.textContent = t.listening;
-					call.timer = setTimeout( () => this.endCall(), data.max_seconds * 1000 );
-				};
-				ws.onmessage = ( e ) => this.onVoiceEvent( call, e );
-				ws.onerror = () => { status.textContent = t.error; };
-				ws.onclose = () => { if ( this.call === call ) { this.endCall(); } };
+				if ( call.provider === 'deepgram' ) {
+					this.openDeepgram( call, data, status );
+				} else {
+					this.openXai( call, data, status );
+				}
 			} catch ( err ) {
+				if ( this.call !== call ) {
+					this.dropCall( call );
+					return;
+				}
 				status.textContent = t.error;
 				this.endCall( true );
 			}
+		}
+
+		/** Stops a call the visitor already left, without touching a newer one. */
+		dropCall( call ) {
+			clearTimeout( call.timer );
+			clearInterval( call.keepAlive );
+			if ( call.ws && call.ws.readyState < 2 ) {
+				call.ws.close();
+			}
+			if ( call.stream ) {
+				call.stream.getTracks().forEach( ( track ) => track.stop() );
+			}
+			call.nodes.forEach( ( n ) => { try { n.disconnect(); } catch ( err ) {} } );
+			if ( call.ctx && call.ctx.state !== 'closed' ) {
+				try { call.ctx.close(); } catch ( err ) {}
+			}
+		}
+
+		sendVoiceText( call, text ) {
+			if ( call.provider === 'deepgram' ) {
+				call.ws.send( JSON.stringify( { type: 'InjectUserMessage', content: text } ) );
+				return;
+			}
+			call.ws.send( JSON.stringify( { type: 'conversation.item.create', item: { type: 'message', role: 'user', content: [ { type: 'input_text', text } ] } } ) );
+			call.ws.send( JSON.stringify( { type: 'response.create' } ) );
+		}
+
+		flushQueued( call ) {
+			const waiting = call.queued.splice( 0 );
+			waiting.forEach( ( text ) => {
+				if ( call.ws && call.ws.readyState === 1 ) {
+					this.add( 'me', text );
+					this.sendVoiceText( call, text );
+				} else {
+					call.queued.push( text );
+				}
+			} );
+		}
+
+		/** xAI realtime: one JSON socket, base64 PCM in and out. Unchanged for existing sites. */
+		openXai( call, data, status ) {
+			const ws = ( call.ws = new WebSocket( data.url, [ 'xai-client-secret.' + data.token ] ) );
+			ws.onopen = () => {
+				if ( this.call !== call ) {
+					this.dropCall( call );
+					return;
+				}
+				ws.send( JSON.stringify( { type: 'session.update', session: data.session } ) );
+				this.attachMic( call, ( audio ) => {
+					if ( ws.readyState === 1 ) {
+						ws.send( JSON.stringify( { type: 'input_audio_buffer.append', audio: toBase64( audio ) } ) );
+					}
+				} );
+				status.textContent = t.listening;
+				this.flushQueued( call );
+				call.timer = setTimeout( () => { if ( this.call === call ) { this.endCall(); } }, data.max_seconds * 1000 );
+			};
+			ws.onmessage = ( e ) => this.onVoiceEvent( call, e );
+			ws.onerror = () => { status.textContent = t.error; };
+			ws.onclose = () => { if ( this.call === call ) { this.endCall(); } };
+		}
+
+		/**
+		 * Deepgram Voice Agent: bearer subprotocol, Settings after Welcome, raw PCM after
+		 * SettingsApplied. Message names match src/voice/deepgram.ts.
+		 */
+		openDeepgram( call, data, status ) {
+			if ( ! data.url || ! data.token || ! data.settings ) {
+				status.textContent = t.error;
+				return this.endCall( true );
+			}
+			const protocols = Array.isArray( data.protocols ) && data.protocols.length ? data.protocols : [ 'bearer', data.token ];
+			const ws = ( call.ws = new WebSocket( data.url, protocols ) );
+			ws.binaryType = 'arraybuffer';
+			call.ready = false;
+			call.welcomed = false;
+			call.lastAudioAt = 0;
+			// KeepAlive when no mic audio has gone out for 5 seconds, including after the mic stalls.
+			// Never before Welcome. That is inside the gap before Deepgram closes a silent socket.
+			call.keepAlive = setInterval( () => {
+				if ( this.call !== call ) {
+					this.dropCall( call );
+					return;
+				}
+				const quiet = ! call.lastAudioAt || Date.now() - call.lastAudioAt >= 5000;
+				if ( ws.readyState === 1 && call.welcomed && quiet ) {
+					ws.send( JSON.stringify( { type: 'KeepAlive' } ) );
+				}
+			}, 5000 );
+			ws.onopen = () => {
+				if ( this.call !== call ) {
+					this.dropCall( call );
+					return;
+				}
+				call.timer = setTimeout( () => { if ( this.call === call ) { this.endCall(); } }, data.max_seconds * 1000 );
+			};
+			ws.onmessage = ( e ) => this.onDeepgramEvent( call, e, status, data );
+			ws.onerror = () => { status.textContent = t.error; };
+			ws.onclose = () => { if ( this.call === call ) { this.endCall(); } };
+		}
+
+		attachMic( call, onAudio ) {
+			const source = call.ctx.createMediaStreamSource( call.stream );
+			const mic = new AudioWorkletNode( call.ctx, 'doorman-ai-mic' );
+			mic.port.onmessage = ( e ) => onAudio( e.data );
+			source.connect( mic );
+			call.nodes.push( source, mic );
 		}
 
 		onVoiceEvent( call, e ) {
@@ -300,9 +445,7 @@ form svg { width: 18px; height: 18px; }
 				this.play( call, ev.delta );
 			} else if ( type === 'input_audio_buffer.speech_started' ) {
 				// The visitor started talking: stop what the assistant is saying.
-				call.playing.forEach( ( n ) => { try { n.stop(); } catch ( err ) {} } );
-				call.playing = [];
-				call.playAt = 0;
+				this.stopPlayback( call );
 			} else if ( /^response\.(output_)?audio_transcript\.delta$/.test( type ) && typeof ev.delta === 'string' ) {
 				if ( ! call.bubble ) {
 					call.bubble = this.add( 'bot', '' );
@@ -316,6 +459,104 @@ form svg { width: 18px; height: 18px; }
 			} else if ( type === 'error' ) {
 				this.add( 'note', t.error );
 			}
+		}
+
+		onDeepgramEvent( call, e, status, data ) {
+			if ( this.call !== call ) {
+				return;
+			}
+			if ( typeof e.data !== 'string' ) {
+				if ( e.data instanceof ArrayBuffer && e.data.byteLength >= 2 ) {
+					const bytes = new Uint8Array( e.data );
+					this.playPcm( call, new Int16Array( bytes.buffer, bytes.byteOffset, bytes.byteLength >> 1 ) );
+				}
+				return;
+			}
+			let msg;
+			try { msg = JSON.parse( e.data ); } catch ( err ) { return; }
+			const type = msg.type || '';
+			if ( type === 'Welcome' && ! call.welcomed ) {
+				call.welcomed = true;
+				call.ws.send( JSON.stringify( data.settings ) );
+				// Capture the mic now, but hold the frames until SettingsApplied. Deepgram drops earlier audio.
+				this.attachMic( call, ( audio ) => {
+					if ( ! call.ws || call.ws.readyState !== 1 ) {
+						return;
+					}
+					if ( ! call.ready ) {
+						call.pending.push( audio );
+						if ( call.pending.length > 30 ) {
+							call.pending.shift();
+						}
+						return;
+					}
+					call.lastAudioAt = Date.now();
+					call.ws.send( audio );
+				} );
+			} else if ( type === 'SettingsApplied' && ! call.ready ) {
+				call.ready = true;
+				call.pending.forEach( ( audio ) => {
+					if ( call.ws && call.ws.readyState === 1 ) {
+						call.ws.send( audio );
+						call.lastAudioAt = Date.now();
+					}
+				} );
+				call.pending = [];
+				status.textContent = t.listening;
+				this.flushQueued( call );
+			} else if ( type === 'UserStartedSpeaking' ) {
+				this.stopPlayback( call );
+			} else if ( type === 'ConversationText' && ( msg.conversational_behavior === undefined || msg.conversational_behavior === 'default' ) && typeof msg.content === 'string' && msg.content.trim() !== '' ) {
+				if ( msg.role === 'assistant' ) {
+					this.add( 'bot', msg.content );
+				} else if ( msg.role === 'user' ) {
+					const last = this.history.length ? this.history[ this.history.length - 1 ] : null;
+					if ( ! last || last.role !== 'user' || last.content !== msg.content ) {
+						this.add( 'me', msg.content );
+					}
+				}
+			} else if ( type === 'FunctionCallRequest' && Array.isArray( msg.functions ) ) {
+				msg.functions.forEach( ( fn ) => this.onDeepgramFunction( call, fn ) );
+			} else if ( type === 'FunctionCallCancelled' && Array.isArray( msg.functions ) ) {
+				msg.functions.forEach( ( fn ) => { if ( fn && fn.id ) { call.cancelled[ fn.id ] = true; } } );
+			} else if ( type === 'Error' ) {
+				this.add( 'note', t.error );
+			}
+		}
+
+		async onDeepgramFunction( call, fn ) {
+			if ( ! fn || fn.client_side === false || typeof fn.id !== 'string' || typeof fn.name !== 'string' ) {
+				return;
+			}
+			if ( fn.name !== 'search_site' ) {
+				this.answerFunction( call, fn, JSON.stringify( { error: 'Unknown tool.' } ) );
+				return;
+			}
+			let output = { pages: [] };
+			try {
+				const raw = typeof fn.arguments === 'string' ? ( fn.arguments || '{}' ) : JSON.stringify( fn.arguments || {} );
+				const q = JSON.parse( raw ).query || '';
+				const res = await fetch( cfg.rest + 'search?q=' + encodeURIComponent( q ) );
+				if ( res.ok ) { output = await res.json(); }
+			} catch ( err ) {}
+			this.answerFunction( call, fn, JSON.stringify( output ) );
+		}
+
+		answerFunction( call, fn, content ) {
+			if ( call.cancelled[ fn.id ] || this.call !== call || ! call.ws || call.ws.readyState !== 1 ) {
+				return;
+			}
+			const msg = { type: 'FunctionCallResponse', id: fn.id, name: fn.name, content: content };
+			if ( fn.thought_signature ) {
+				msg.thought_signature = fn.thought_signature;
+			}
+			call.ws.send( JSON.stringify( msg ) );
+		}
+
+		stopPlayback( call ) {
+			call.playing.forEach( ( n ) => { try { n.stop(); } catch ( err ) {} } );
+			call.playing = [];
+			call.playAt = 0;
 		}
 
 		async searchSite( call, ev ) {
@@ -336,7 +577,13 @@ form svg { width: 18px; height: 18px; }
 				return;
 			}
 			const bytes = Uint8Array.from( atob( base64 ), ( c ) => c.charCodeAt( 0 ) );
-			const pcm = new Int16Array( bytes.buffer, 0, bytes.length >> 1 );
+			this.playPcm( call, new Int16Array( bytes.buffer, 0, bytes.length >> 1 ) );
+		}
+
+		playPcm( call, pcm ) {
+			if ( ! pcm.length || ! call.ctx ) {
+				return;
+			}
 			const buffer = call.ctx.createBuffer( 1, pcm.length, RATE );
 			const out = buffer.getChannelData( 0 );
 			for ( let i = 0; i < pcm.length; i++ ) { out[ i ] = pcm[ i ] / 0x8000; }
@@ -355,15 +602,15 @@ form svg { width: 18px; height: 18px; }
 			if ( ! call ) {
 				return;
 			}
+			const undelivered = ( call.queued || [] ).slice();
 			this.call = null;
-			clearTimeout( call.timer );
-			if ( call.ws && call.ws.readyState < 2 ) { call.ws.close(); }
-			if ( call.stream ) { call.stream.getTracks().forEach( ( track ) => track.stop() ); }
-			call.nodes.forEach( ( n ) => { try { n.disconnect(); } catch ( err ) {} } );
-			if ( call.ctx ) { call.ctx.close(); }
+			this.dropCall( call );
 			this.talk.classList.remove( 'live' );
 			this.talk.querySelector( 'span' ).textContent = t.talk;
 			if ( ! quiet ) { this.add( 'note', t.ended ); }
+			if ( undelivered.length ) {
+				this.returnToVisitor( undelivered );
+			}
 		}
 	}
 

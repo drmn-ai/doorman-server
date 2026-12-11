@@ -64,9 +64,11 @@ test('the widget endpoints answer only the site pages', async () => {
 
 	const voice = await app.fetch(new Request('https://agent.example.test/v1/voice/session', { method: 'POST', headers: { Host: 'agent.example.test', Origin: 'https://www.example.test' }, body: '{}' }));
 	const session = (await voice.json()) as any;
+	assert.equal(session.provider, 'xai');
 	assert.equal(session.token, 'ephemeral-token');
 	assert.equal(session.url, 'wss://api.x.ai/v1/realtime?model=grok-voice-latest');
 	assert.equal(session.session.tools[0].name, 'search_site');
+	assert.equal(session.settings, undefined);
 });
 
 test('embed.js configures the widget and loads it from the agent host', async () => {

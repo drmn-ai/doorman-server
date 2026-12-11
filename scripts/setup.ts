@@ -8,17 +8,35 @@
  *     npm run setup -- --check '<json>'     check the value given
  *     pbpaste | npm run setup -- --check -  check the value on standard input
  *     --local                               accept http:// addresses, for a local run only
+ *
+ * Chat uses the site's ai settings (xAI by default, or any OpenAI-compatible host). Voice is
+ * xAI unless voice_provider or DOORMAN_VOICE_PROVIDER is deepgram, which reads DEEPGRAM_API_KEY.
  */
 
 import { createInterface } from 'node:readline';
 import { readFileSync } from 'node:fs';
 
-// src/sites.ts reads DOORMAN_SITES as it loads, and a value being fixed must not stop this script
-// before it can say what is wrong. Keep the value, clear it, then load the server's code.
+// src/sites.ts reads DOORMAN_SITES, and the voice environment, as it loads. A value being fixed
+// must not stop this script before it can say what is wrong. Keep those values, clear them for
+// the import (so the example site is not validated against them), then put the voice values back
+// for the check of the sites the operator actually supplied.
+const VOICE_ENV = ['DOORMAN_VOICE_PROVIDER', 'DEEPGRAM_VOICE', 'DEEPGRAM_LISTEN_MODEL', 'DEEPGRAM_THINK_PROVIDER', 'DEEPGRAM_THINK_MODEL', 'DEEPGRAM_ENDPOINT'] as const;
 const fromEnv = process.env.DOORMAN_SITES;
+const stashedVoice: Record<string, string | undefined> = {};
+for (const key of VOICE_ENV) {
+	stashedVoice[key] = process.env[key];
+	delete process.env[key];
+}
 delete process.env.DOORMAN_SITES;
 const setup = await import('./setup-sites.ts');
 const { sitesFromEnv } = await import('../src/sites.ts');
+for (const key of VOICE_ENV) {
+	if (stashedVoice[key] === undefined) {
+		delete process.env[key];
+	} else {
+		process.env[key] = stashedVoice[key];
+	}
+}
 type SiteAnswers = import('./setup-sites.ts').SiteAnswers;
 type SiteConfig = import('../src/sites.ts').SiteConfig;
 
@@ -79,10 +97,16 @@ async function check(given: string | undefined): Promise<number> {
 		console.log(`    widget on     ${s.origins.join(', ')}`);
 		console.log(`    offers        ${features}`);
 		console.log(`    AI            ${s.ai.model} at ${s.ai.base_url}, key in ${s.ai.api_key_env}`);
+		const voiceLine = !s.voice
+			? 'off'
+			: s.voice_provider === 'deepgram'
+				? `deepgram (${s.deepgram.voice}, ${s.deepgram.listen_model})`
+				: `xai (${s.ai.voice_name})`;
+		console.log(`    voice         ${voiceLine}`);
 		console.log(`    instructions  ${s.instructions === '' ? dim('default voice') : `${s.instructions.length} characters`}`);
 		console.log('');
 	}
-	const keys = [...new Set(sites.map((s) => s.ai.api_key_env))];
+	const keys = [...new Set(sites.flatMap((s) => [s.ai.api_key_env, ...(s.voice && s.voice_provider === 'deepgram' ? ['DEEPGRAM_API_KEY'] : [])]))];
 	const missing = keys.filter((k) => !process.env[k]);
 	if (fromEnv !== undefined && given === undefined && missing.length > 0) {
 		console.log(`  ${dim(`Not set here: ${missing.join(', ')}. Set ${missing.length === 1 ? 'it' : 'them'} in Vercel next to DOORMAN_SITES.`)}`);
@@ -126,7 +150,12 @@ async function guide(): Promise<void> {
 	console.log(bold('You also need'));
 	console.log(`  ${cyan('DATABASE_URL')}   a Postgres database for this project only. Connecting a Neon database`);
 	console.log('                 to the project in Vercel (Storage) sets it for you.');
-	console.log(`  ${cyan('XAI_API_KEY')}    your xAI API key, from console.x.ai.\n`);
+	console.log(`  ${cyan('XAI_API_KEY')}       the default chat key, from console.x.ai. xAI voice uses it too.`);
+	console.log('                    Another OpenAI-compatible chat host is ai.base_url, ai.model, and');
+	console.log('                    ai.api_key_env. Deepgram voice does not use this key.');
+	console.log(`  ${cyan('DEEPGRAM_API_KEY')}  only when voice uses Deepgram. Set voice_provider to "deepgram"`);
+	console.log('                    on a site, or DOORMAN_VOICE_PROVIDER=deepgram. The key stays on the server.');
+	console.log('                    It pairs with whatever chat provider the site already uses.\n');
 
 	console.log(bold('Then, for each site'));
 	for (const s of parsed) {

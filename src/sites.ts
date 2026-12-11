@@ -6,7 +6,10 @@
  * `sitesFromEnv`), so a real site's details stay in the hosting project and out of this public
  * repository. Without DOORMAN_SITES, the service answers for the example site below. Secrets such as
  * the AI provider's key come from their own environment variables, never from DOORMAN_SITES.
+ * Chat uses ai.base_url, ai.model, and ai.api_key_env (any OpenAI-compatible host; xAI by default).
+ * Voice is separate: xAI unless voice_provider is deepgram. The Deepgram key is DEEPGRAM_API_KEY.
  */
+import { DEEPGRAM_DEFAULTS, readDeepgramConfig, readVoiceProvider, voiceEnvActive, type DeepgramConfig, type VoiceEnv, type VoiceProvider } from './voice/deepgram.ts';
 
 export interface SiteConfig {
 	/** Short id that keeps this site's data apart: `[a-z0-9-]+`. */
@@ -26,6 +29,10 @@ export interface SiteConfig {
 	instructions: string;
 	chat: boolean;
 	voice: boolean;
+	/** Who speaks on a voice call. Chat stays on `ai`. xAI unless this is deepgram. */
+	voice_provider: VoiceProvider;
+	/** Deepgram Voice Agent settings. Used only when voice_provider is deepgram. */
+	deepgram: DeepgramConfig;
 	agents: boolean;
 	color: string;
 	ai: {
@@ -65,6 +72,8 @@ const EXAMPLE: SiteConfig = {
 	instructions: '',
 	chat: true,
 	voice: true,
+	voice_provider: 'xai',
+	deepgram: { ...DEEPGRAM_DEFAULTS },
 	agents: true,
 	color: '#1f2937',
 	ai: {
@@ -91,10 +100,11 @@ const EXAMPLE: SiteConfig = {
 };
 
 /** A site as written in DOORMAN_SITES: `id`, `domain`, `website` and `name` are required, the rest is optional. */
-type SiteInput = Partial<Omit<SiteConfig, 'ai' | 'limits' | 'text'>> & {
+type SiteInput = Partial<Omit<SiteConfig, 'ai' | 'limits' | 'text' | 'deepgram'>> & {
 	ai?: Partial<SiteConfig['ai']>;
 	limits?: Partial<SiteConfig['limits']>;
 	text?: Partial<SiteConfig['text']>;
+	deepgram?: Partial<SiteConfig['deepgram']>;
 };
 
 type Json = Record<string, unknown>;
@@ -106,7 +116,8 @@ function isObject(value: unknown): value is Json {
 /**
  * Reads the sites from DOORMAN_SITES: a JSON array of site objects (one object alone also works),
  * in the shape of `SiteConfig`. Only `id`, `domain`, `website` and `name` are required. A missing
- * field takes the default below; `ai`, `limits` and `text` may set just the fields they change.
+ * field takes the default below; `ai`, `limits`, `text`, and `deepgram` may set just the fields they change.
+ * `voice_provider` is `xai` or `deepgram`. Chat stays on the `ai` fields either way.
  * Unset or blank, it returns the example site. Anything that can't be used throws, naming the site
  * and the field, so a mistake shows up in the logs instead of a site quietly answering wrong.
  * `website`, `origins` and `ai.base_url` must use https://; http:// is accepted only for a local
@@ -114,10 +125,20 @@ function isObject(value: unknown): value is Json {
  *
  *     [{"id":"acme","domain":"agent.acme.com","website":"https://www.acme.com/","name":"Acme",
  *       "origins":["https://www.acme.com","https://acme.com"],"instructions":"Answer for Acme."}]
+ *
+ * Voice stays on xAI until voice_provider is "deepgram" on a site, or DOORMAN_VOICE_PROVIDER is
+ * set for the deployment. A site's own value wins. Deepgram's voice, speech-to-text model, think
+ * model, and WebSocket URL follow the same rule (the deepgram object, then DEEPGRAM_VOICE,
+ * DEEPGRAM_LISTEN_MODEL, DEEPGRAM_THINK_PROVIDER, DEEPGRAM_THINK_MODEL, DEEPGRAM_ENDPOINT), and
+ * only when that site's voice is on and its provider is deepgram. Otherwise site-local deepgram
+ * fields and DEEPGRAM_* values are ignored, so a leftover invalid endpoint cannot stop the
+ * deployment. A site with voice off does not inherit DOORMAN_VOICE_PROVIDER, so a bad value there
+ * cannot stop chat. DEEPGRAM_API_KEY is read at call time and is not part of this JSON. A missing
+ * key turns Deepgram voice off; it does not fall back to xAI.
  */
-export function sitesFromEnv(raw: string | undefined, allowHttp = localHttpAllowed()): SiteConfig[] {
+export function sitesFromEnv(raw: string | undefined, allowHttp = localHttpAllowed(), env: NodeJS.ProcessEnv = process.env): SiteConfig[] {
 	if (raw === undefined || raw.trim() === '') {
-		return [EXAMPLE];
+		return [voiceEnvActive(env) ? applyVoiceEnv(EXAMPLE, env) : EXAMPLE];
 	}
 	let value: unknown;
 	try {
@@ -129,7 +150,7 @@ export function sitesFromEnv(raw: string | undefined, allowHttp = localHttpAllow
 	if (list.length === 0) {
 		throw new Error('DOORMAN_SITES lists no sites.');
 	}
-	const sites = list.map((item, i) => siteFromInput(item, i, allowHttp));
+	const sites = list.map((item, i) => siteFromInput(item, i, allowHttp, env));
 	for (const key of ['id', 'domain'] as const) {
 		const seen = new Set<string>();
 		for (const site of sites) {
@@ -164,7 +185,23 @@ export function insecureUrl(value: string, allowHttp: boolean): string | null {
 	return allowHttp ? 'must start with https:// or http://' : 'must start with https:// (http:// only with DOORMAN_ALLOW_PRIVATE=1, for a local run)';
 }
 
-function siteFromInput(item: unknown, index: number, allowHttp: boolean): SiteConfig {
+/** The example site with a deployment-wide voice choice applied. Used when DOORMAN_SITES is unset. */
+function applyVoiceEnv(base: SiteConfig, env: NodeJS.ProcessEnv): SiteConfig {
+	const fail = (field: string, why: string): never => {
+		throw new Error(`DOORMAN_SITES: site "${base.id}": ${field} ${why}.`);
+	};
+	const voice_provider = readVoiceProvider(undefined, env.DOORMAN_VOICE_PROVIDER, fail);
+	return {
+		...base,
+		ai: { ...base.ai },
+		limits: { ...base.limits },
+		text: { ...base.text },
+		voice_provider,
+		deepgram: readDeepgramConfig(undefined, base.voice && voice_provider === 'deepgram' ? (env as VoiceEnv) : {}, fail),
+	};
+}
+
+function siteFromInput(item: unknown, index: number, allowHttp: boolean, env: NodeJS.ProcessEnv): SiteConfig {
 	if (!isObject(item)) {
 		throw new Error(`DOORMAN_SITES: site ${index + 1} is not an object.`);
 	}
@@ -243,6 +280,15 @@ function siteFromInput(item: unknown, index: number, allowHttp: boolean): SiteCo
 		fail('ai.base_url', insecureBase);
 	}
 	const logo = input.logo_uri === undefined ? undefined : str('logo_uri', input.logo_uri);
+	const voice = bool('voice', input.voice, true);
+	// A site with voice off does not inherit DOORMAN_VOICE_PROVIDER. A bad value there must not
+	// stop chat, and it must not reject a setup answer that turns voice off.
+	const voice_provider = readVoiceProvider(input.voice_provider, voice ? env.DOORMAN_VOICE_PROVIDER : undefined, fail);
+	// Validate Deepgram only for a site that will place Deepgram calls. An xAI site, or one with
+	// voice off, keeps the defaults and ignores a leftover invalid deepgram object or DEEPGRAM_* value.
+	const deepgram = voice && voice_provider === 'deepgram'
+		? readDeepgramConfig(input.deepgram, env as VoiceEnv, fail)
+		: { ...DEEPGRAM_DEFAULTS };
 
 	return {
 		id,
@@ -255,7 +301,9 @@ function siteFromInput(item: unknown, index: number, allowHttp: boolean): SiteCo
 		assistant_name: str('assistant_name', input.assistant_name, ''),
 		instructions: str('instructions', input.instructions, ''),
 		chat: bool('chat', input.chat, true),
-		voice: bool('voice', input.voice, true),
+		voice,
+		voice_provider,
+		deepgram,
 		agents: bool('agents', input.agents, true),
 		color,
 		ai: {

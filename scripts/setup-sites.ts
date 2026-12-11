@@ -43,7 +43,9 @@ export function checkField(field: 'name' | 'website' | 'domain' | 'id' | 'origin
 		return `domain "${value}" is already used by another site`;
 	}
 	try {
-		sitesFromEnv(JSON.stringify([{ ...PLACEHOLDER, [field]: value }]), allowHttp);
+		// One answer is checked on its own, with voice off and no voice environment. A bad Deepgram
+		// setting in the deployment must not refuse a business name before the operator can turn voice off.
+		sitesFromEnv(JSON.stringify([{ ...PLACEHOLDER, voice: false, [field]: value }]), allowHttp, {});
 		return null;
 	} catch (e) {
 		return reason(e);
