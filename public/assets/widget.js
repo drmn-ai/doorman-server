@@ -208,18 +208,19 @@ form svg { width: 18px; height: 18px; }
 				return;
 			}
 			this.input.value = '';
-			this.add( 'me', text );
 			if ( this.call ) {
 				// Voice text stays out of the chat history. A later chat must not resend it to another provider.
 				// Queue it until the voice agent can take it, in the order it was typed.
 				const ready = this.call.ws && this.call.ws.readyState === 1 && ( this.call.provider !== 'deepgram' || this.call.ready );
 				if ( ready ) {
+					this.add( 'me', text );
 					this.sendVoiceText( this.call, text );
 				} else {
 					this.call.queued.push( text );
 				}
 				return;
 			}
+			this.add( 'me', text );
 			this.history.push( { role: 'user', content: text } );
 			this.postChat();
 		}
@@ -230,22 +231,19 @@ form svg { width: 18px; height: 18px; }
 		}
 
 		/**
-		 * Lines a call never took. Chat keeps the last 12. Anything older is marked unsent
-		 * instead of disappearing inside that trim.
+		 * A call ended before it took these lines. Put them back in the box so the visitor
+		 * can send them as chat or delete them. Nothing is posted on its own.
 		 */
-		deliverUndelivered( queued ) {
-			if ( ! cfg.chat ) {
-				this.add( 'note', t.error );
-				return;
+		returnToVisitor( queued ) {
+			let rest = queued.slice();
+			while ( rest.length && rest.join( '\n' ).length > 2000 ) {
+				rest = rest.slice( 1 );
 			}
-			const limit = 12;
-			const omitted = Math.max( 0, queued.length - limit );
-			const sent = queued.slice( queued.length - limit );
-			if ( omitted ) {
-				this.add( 'note', t.error );
+			const text = rest.join( '\n' );
+			if ( this.input && text ) {
+				this.input.value = text;
 			}
-			sent.forEach( ( line ) => this.history.push( { role: 'user', content: line } ) );
-			this.postMessages( sent.map( ( line ) => ( { role: 'user', content: line } ) ) );
+			this.add( 'note', t.error );
 		}
 
 		async postMessages( messages ) {
@@ -361,6 +359,7 @@ form svg { width: 18px; height: 18px; }
 			const waiting = call.queued.splice( 0 );
 			waiting.forEach( ( text ) => {
 				if ( call.ws && call.ws.readyState === 1 ) {
+					this.add( 'me', text );
 					this.sendVoiceText( call, text );
 				} else {
 					call.queued.push( text );
@@ -609,9 +608,8 @@ form svg { width: 18px; height: 18px; }
 			this.talk.classList.remove( 'live' );
 			this.talk.querySelector( 'span' ).textContent = t.talk;
 			if ( ! quiet ) { this.add( 'note', t.ended ); }
-			// Lines typed before the voice socket could take them go to chat, as they did before a call existed.
 			if ( undelivered.length ) {
-				this.deliverUndelivered( undelivered );
+				this.returnToVisitor( undelivered );
 			}
 		}
 	}

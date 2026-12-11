@@ -19,7 +19,7 @@ import {
 	grantDeepgramToken,
 	injectUserMessage,
 	interpretDeepgramMessage,
-	chatFallbackBatch,
+	textToRestore,
 	keepAliveMessage,
 	normalizeDeepgramEndpoint,
 	readDeepgramConfig,
@@ -462,12 +462,15 @@ test('the widget speaks both xAI and Deepgram and still stops on barge-in', () =
 	assert.match(widget, /keepAlive = setInterval[\s\S]*5000/);
 	assert.match(widget, /stopPlayback\( call \)/);
 	assert.match(widget, /const undelivered = \( call\.queued \|\| \[\] \)\.slice\(\)/);
-	assert.match(widget, /if \( undelivered\.length \) \{\s*this\.deliverUndelivered\( undelivered \);/);
-	assert.match(widget, /if \( ! cfg\.chat \) \{\s*this\.add\( 'note', t\.error \);/);
-	assert.match(widget, /if \( omitted \) \{\s*this\.add\( 'note', t\.error \);/);
+	assert.match(widget, /if \( undelivered\.length \) \{\s*this\.returnToVisitor\( undelivered \);/);
+	assert.match(widget, /this\.input\.value = text/);
+	assert.equal(widget.includes('deliverUndelivered'), false);
+	assert.equal(widget.includes('queued.slice( queued.length - limit )'), false);
 	assert.match(widget, /Voice text stays out of the chat history/);
-	const batch = chatFallbackBatch(Array.from({ length: 13 }, (_, i) => `m${i}`));
-	assert.equal(batch.omitted, 1);
-	assert.deepEqual(batch.sent, Array.from({ length: 12 }, (_, i) => `m${i + 1}`));
-	assert.deepEqual(chatFallbackBatch(['a', 'b']), { sent: ['a', 'b'], omitted: 0 });
+	const eight = textToRestore(Array.from({ length: 8 }, (_, i) => `line ${i}`));
+	assert.equal(eight.omitted, 0);
+	assert.equal(eight.text, Array.from({ length: 8 }, (_, i) => `line ${i}`).join('\n'));
+	const long = textToRestore(['aaaa', 'bbbb', 'cccc'], 9);
+	assert.equal(long.omitted, 1);
+	assert.equal(long.text, 'bbbb\ncccc');
 });

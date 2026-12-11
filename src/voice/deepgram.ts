@@ -302,17 +302,17 @@ export function shouldSendKeepAlive(welcomed: boolean, lastAudioAt: number, now:
 }
 
 /**
- * How many fallback lines the chat endpoint will keep. `POST /v1/chat` uses the last 12 messages.
- * Older lines in the same batch are omitted and must be marked unsent.
+ * Text to put back in the composer when a call ends before it took the typed lines.
+ * The whole queue is kept when it fits. A longer queue keeps the latest lines that fit.
  */
-export const CHAT_FALLBACK_LIMIT = 12;
-
-/** Splits queued voice lines into the ones chat will receive and how many are left unsent. */
-export function chatFallbackBatch(queued: string[], limit = CHAT_FALLBACK_LIMIT): { sent: string[]; omitted: number } {
-	if (queued.length <= limit) {
-		return { sent: queued.slice(), omitted: 0 };
+export function textToRestore(lines: string[], room = 2000): { text: string; omitted: number } {
+	let rest = lines.slice();
+	let omitted = 0;
+	while (rest.length > 0 && rest.join('\n').length > room) {
+		rest = rest.slice(1);
+		omitted++;
 	}
-	return { sent: queued.slice(queued.length - limit), omitted: queued.length - limit };
+	return { text: rest.join('\n'), omitted };
 }
 
 /** Text the visitor typed during a call. Null when there is nothing to say. */
