@@ -209,10 +209,9 @@ form svg { width: 18px; height: 18px; }
 			}
 			this.input.value = '';
 			this.add( 'me', text );
-			this.history.push( { role: 'user', content: text } );
 			if ( this.call ) {
-				// During a call, typed text goes to the voice agent rather than the chat endpoint.
-				// Queue it until that agent can take it, in the order it was typed.
+				// Voice text stays out of the chat history. A later chat must not resend it to another provider.
+				// Queue it until the voice agent can take it, in the order it was typed.
 				const ready = this.call.ws && this.call.ws.readyState === 1 && ( this.call.provider !== 'deepgram' || this.call.ready );
 				if ( ready ) {
 					this.sendVoiceText( this.call, text );
@@ -221,12 +220,36 @@ form svg { width: 18px; height: 18px; }
 				}
 				return;
 			}
+			this.history.push( { role: 'user', content: text } );
 			this.postChat();
 		}
 
-		/** Sends the current chat history. Used for typed chat, and for lines a call never took. */
-		async postChat() {
-			if ( this.busy || ! cfg.chat ) {
+		/** Sends the current chat history. */
+		postChat() {
+			this.postMessages( chatWindow( this.history ) );
+		}
+
+		/**
+		 * Lines a call never took. Chat keeps the last 12. Anything older is marked unsent
+		 * instead of disappearing inside that trim.
+		 */
+		deliverUndelivered( queued ) {
+			if ( ! cfg.chat ) {
+				this.add( 'note', t.error );
+				return;
+			}
+			const limit = 12;
+			const omitted = Math.max( 0, queued.length - limit );
+			const sent = queued.slice( queued.length - limit );
+			if ( omitted ) {
+				this.add( 'note', t.error );
+			}
+			sent.forEach( ( line ) => this.history.push( { role: 'user', content: line } ) );
+			this.postMessages( sent.map( ( line ) => ( { role: 'user', content: line } ) ) );
+		}
+
+		async postMessages( messages ) {
+			if ( this.busy || ! cfg.chat || ! messages.length ) {
 				return;
 			}
 			this.busy = true;
@@ -235,7 +258,7 @@ form svg { width: 18px; height: 18px; }
 				const res = await fetch( cfg.rest + 'chat', {
 					method: 'POST',
 					headers: { 'Content-Type': 'application/json' },
-					body: JSON.stringify( { messages: chatWindow( this.history ), conversation: this.chatId } ),
+					body: JSON.stringify( { messages: messages, conversation: this.chatId } ),
 				} );
 				const data = await res.json();
 				const reply = data.reply || data.message || t.error;
@@ -588,11 +611,7 @@ form svg { width: 18px; height: 18px; }
 			if ( ! quiet ) { this.add( 'note', t.ended ); }
 			// Lines typed before the voice socket could take them go to chat, as they did before a call existed.
 			if ( undelivered.length ) {
-				if ( cfg.chat ) {
-					this.postChat();
-				} else {
-					this.add( 'note', t.error );
-				}
+				this.deliverUndelivered( undelivered );
 			}
 		}
 	}
