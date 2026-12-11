@@ -6,7 +6,8 @@
  * `sitesFromEnv`), so a real site's details stay in the hosting project and out of this public
  * repository. Without DOORMAN_SITES, the service answers for the example site below. Secrets such as
  * the AI provider's key come from their own environment variables, never from DOORMAN_SITES.
- * Voice is its own choice: xAI unless voice_provider is deepgram. The Deepgram key is DEEPGRAM_API_KEY.
+ * Chat uses ai.base_url, ai.model, and ai.api_key_env (any OpenAI-compatible host; xAI by default).
+ * Voice is separate: xAI unless voice_provider is deepgram. The Deepgram key is DEEPGRAM_API_KEY.
  */
 import { DEEPGRAM_DEFAULTS, readDeepgramConfig, readVoiceProvider, voiceEnvActive, type DeepgramConfig, type VoiceEnv, type VoiceProvider } from './voice/deepgram.ts';
 
@@ -115,7 +116,8 @@ function isObject(value: unknown): value is Json {
 /**
  * Reads the sites from DOORMAN_SITES: a JSON array of site objects (one object alone also works),
  * in the shape of `SiteConfig`. Only `id`, `domain`, `website` and `name` are required. A missing
- * field takes the default below; `ai`, `limits` and `text` may set just the fields they change.
+ * field takes the default below; `ai`, `limits`, `text`, and `deepgram` may set just the fields they change.
+ * `voice_provider` is `xai` or `deepgram`. Chat stays on the `ai` fields either way.
  * Unset or blank, it returns the example site. Anything that can't be used throws, naming the site
  * and the field, so a mistake shows up in the logs instead of a site quietly answering wrong.
  * `website`, `origins` and `ai.base_url` must use https://; http:// is accepted only for a local

@@ -4,7 +4,8 @@
  * The browser never sees DEEPGRAM_API_KEY. The server trades it for a short-lived JWT at
  * POST /v1/auth/grant (Authorization: Token, default 30 second TTL, usage::write for /agent).
  * The widget then opens wss://…/v1/agent/converse with the ['bearer', access_token] subprotocol.
- * The socket stays up after the token expires. Chat keeps using the site's own model and key.
+ * The socket stays up after the token expires. Chat keeps using ai.base_url, ai.model, and
+ * ai.api_key_env, which may be xAI or any other OpenAI-compatible host.
  *
  * Message shapes follow Deepgram's Voice Agent docs (Settings, Welcome, SettingsApplied,
  * binary linear16 frames, UserStartedSpeaking, ConversationText, KeepAlive, FunctionCallRequest,

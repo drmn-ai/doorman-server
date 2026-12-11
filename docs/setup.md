@@ -1,12 +1,13 @@
 # Set up a Doorman.ai server
 
-This guide takes you from a fresh copy of this repository to a live assistant on your website, hosted on Vercel. It takes about 20 minutes, most of it waiting for DNS.
+This guide takes you from a fresh copy of [doorman-server](https://github.com/drmn-ai/doorman-server) to a live assistant on your website, hosted on Vercel. It takes about 20 minutes, most of it waiting for DNS. The WordPress plugin is [wp-doorman-ai](https://github.com/drmn-ai/wp-doorman-ai), the Personal Agent client is [poppy-client](https://github.com/drmn-ai/poppy-client), and the install guides are at [drmn.ai/docs](https://drmn.ai/docs).
 
 You will need:
 
 - Node.js 22.18 or newer on your computer, to run the setup form.
 - A Vercel account. The Hobby plan is enough.
-- An xAI API key, from [console.x.ai](https://console.x.ai).
+- An xAI API key, from [console.x.ai](https://console.x.ai), for the default chat and for xAI voice. Chat can use another OpenAI-compatible host instead: set `ai.base_url`, `ai.model`, and `ai.api_key_env` on the site, and put that host's key in the variable you name.
+- A Deepgram API key, from [deepgram.com](https://deepgram.com), only when voice uses Deepgram. Deepgram voice pairs with whatever chat provider you configured.
 - A website with a `sitemap.xml`, and access to its DNS so you can add one subdomain.
 - Access to edit the website's pages, to add one script tag.
 
@@ -36,7 +37,7 @@ It asks a few questions, checks each answer with the same rules the server uses 
 | Widget allowed on | The addresses of the pages that may show the widget, scheme and host only. For `acme-coffee.example` or `www.acme-coffee.example`, the suggestion covers both; for another subdomain, such as `shop.acme-coffee.example`, it suggests that host alone. List every host where the widget appears, and only hosts you run: a page on any other host gets HTTP 403. | `https://acme-coffee.example https://www.acme-coffee.example` |
 | Greeting | The first line visitors see. | `Hi! Ask me anything about Acme Coffee.` |
 | Instructions | Optional, one line: how the assistant should speak. Leave it blank for the default: short, friendly, and answering only from your pages. | `Answer warmly, in a few sentences.` |
-| Offer voice as well as chat? | Voice adds a microphone button. It uses the xAI key unless you choose Deepgram in step 4. | `Y` |
+| Offer voice as well as chat? | Voice adds a microphone button. xAI voice uses the chat key. Deepgram voice uses `DEEPGRAM_API_KEY` (step 4) and leaves chat on `ai`. | `Y` |
 | Add another site? | One deployment can answer for several sites, each on its own agent address. | `n` |
 | Vercel project address | Optional. Your project's `*.vercel.app` address, so it answers before DNS is ready. You can come back for it once the project exists (step 2). | `acme-doorman.vercel.app` |
 
@@ -79,14 +80,27 @@ Open **Settings → Environment Variables** and add each of these for **Producti
 | `DOORMAN_SITES` | From the form. Paste it exactly as printed, starting with `[`, with no quotes around it. |
 | `DOORMAN_ALIASES` | From the form, or the line you wrote in step 2. |
 | `VISITOR_SALT` | From the form. Mark it **Sensitive**. |
-| `XAI_API_KEY` | Your xAI API key. Mark it **Sensitive**. Chat uses it, and so does voice unless you choose Deepgram. |
-| `DEEPGRAM_API_KEY` | Only for Deepgram voice. Mark it **Sensitive**. Leave it out to keep voice on xAI. |
+| `XAI_API_KEY` | Default chat key, and the key xAI voice uses. Mark it **Sensitive**. If `ai.api_key_env` names another variable, set that one for chat instead. |
+| `DOORMAN_VOICE_PROVIDER` | Optional. `xai` (default) or `deepgram`, for sites that omit `voice_provider`. A site's own value wins. |
+| `DEEPGRAM_API_KEY` | Deepgram voice only. Mark it **Sensitive**. Leave it out to keep voice on xAI. Chat does not read it. |
 | `DATABASE_URL` | Already there if Neon set it in step 3. |
 | `DOORMAN_POSITION` | Optional. Where the widget button sits: `bottom-right` (default), `bottom-left`, `bottom-center`, `middle-right` or `middle-left`. |
 
 Never set `DOORMAN_ALLOW_PRIVATE`, `DOORMAN_DOMAIN` or `DOORMAN_AI_BASE_URL` on Vercel: they're for a local run.
 
-To use Deepgram for voice instead of xAI, set `DEEPGRAM_API_KEY` and either `DOORMAN_VOICE_PROVIDER` to `deepgram` or `"voice_provider": "deepgram"` on a site inside `DOORMAN_SITES`. Chat still uses `XAI_API_KEY`. The Deepgram key stays on the server: the browser gets a token that lasts about 30 seconds and is only used to open the call. Optional fields (`deepgram.voice`, `deepgram.listen_model`, `deepgram.think_provider`, `deepgram.think_model`, `deepgram.endpoint`) and the matching `DEEPGRAM_*` variables are in [Configure the site](../README.md#voice-providers). The defaults are Aura voice `aura-2-thalia-en`, speech-to-text `nova-3`, and think model `gpt-4o-mini` on Deepgram's managed OpenAI provider. A regional socket looks like `wss://api.eu.deepgram.com/v1/agent/converse`.
+To use Deepgram for voice, set `DEEPGRAM_API_KEY` and either `DOORMAN_VOICE_PROVIDER` to `deepgram` or `"voice_provider": "deepgram"` on a site inside `DOORMAN_SITES`. Chat stays on `ai.base_url`, `ai.model`, and `ai.api_key_env` (xAI and `XAI_API_KEY` unless you change those). The Deepgram key stays on the server: the browser gets a token that lasts about 30 seconds and is only used to open the call. The call keeps going after the token expires.
+
+Optional Deepgram fields, and the environment variable used when the site omits that field:
+
+| Site field | Environment | Default |
+| --- | --- | --- |
+| `deepgram.voice` | `DEEPGRAM_VOICE` | `aura-2-thalia-en` |
+| `deepgram.listen_model` | `DEEPGRAM_LISTEN_MODEL` | `nova-3` |
+| `deepgram.think_provider` | `DEEPGRAM_THINK_PROVIDER` | `open_ai` (Deepgram-managed; no second key) |
+| `deepgram.think_model` | `DEEPGRAM_THINK_MODEL` | `gpt-4o-mini` |
+| `deepgram.endpoint` | `DEEPGRAM_ENDPOINT` | `wss://agent.deepgram.com/v1/agent/converse` |
+
+A site field wins. The same list is in [Voice providers](../README.md#voice-providers). A regional socket looks like `wss://api.eu.deepgram.com/v1/agent/converse` (`us`, `eu`, `au`, and `in`). The token for those hosts is minted on that host. Any other socket still mints the token on `api.deepgram.com`.
 
 From a terminal instead, after `npx vercel link`:
 
@@ -95,7 +109,8 @@ npx vercel env add DOORMAN_SITES production    # paste the value when asked
 npx vercel env add DOORMAN_ALIASES production
 npx vercel env add VISITOR_SALT production
 npx vercel env add XAI_API_KEY production
-npx vercel env add DEEPGRAM_API_KEY production   # only when voice uses Deepgram
+npx vercel env add DOORMAN_VOICE_PROVIDER production   # optional: xai or deepgram
+npx vercel env add DEEPGRAM_API_KEY production         # only when voice uses Deepgram
 ```
 
 Not sure a value is right? Check it before you save it:
@@ -146,13 +161,13 @@ Open your website: the button appears in the corner. If it doesn't, or chat answ
 
 The simplest way is to edit the JSON in Vercel, then copy the edited value and check it before you save, by passing it to the check: `npm run setup -- --check '<value>'`, or `pbpaste | npm run setup -- --check -`. Without a value, `--check` reads your local `.env`, not Vercel. Keep each site's id the same. Then redeploy.
 
-You can also run `npm run setup` again, but it writes a new value from its answers alone. If you added fields by hand, such as `ai`, `limits`, `chat` or `agents`, copy them into the new value before you replace the old one, or they go back to their defaults.
+You can also run `npm run setup` again, but it writes a new value from its answers alone. If you added fields by hand, such as `ai`, `limits`, `chat`, `agents`, `voice_provider`, or `deepgram`, copy them into the new value before you replace the old one, or they go back to their defaults.
 
 The form covers the common settings. Every field a site can have, such as the AI model, the daily limits and the widget's texts and color, is listed in [Configure the site](../README.md#configure-the-site) and in `SiteConfig` in [`src/sites.ts`](../src/sites.ts). Add them to the JSON by hand; `--check` tells you whether the result is valid.
 
 ## Run it on your computer first
 
-To try it before Vercel, paste the `.env` lines the form printed into a file named `.env`, and add `DATABASE_URL` and `XAI_API_KEY`. Then:
+To try it before Vercel, paste the `.env` lines the form printed into a file named `.env`, and add `DATABASE_URL` and `XAI_API_KEY` (or the variable named by `ai.api_key_env`). For Deepgram voice, also add `DEEPGRAM_API_KEY` and set `DOORMAN_VOICE_PROVIDER=deepgram`, unless the site JSON already sets `voice_provider`. Then:
 
 ```sh
 npm run migrate

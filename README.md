@@ -8,7 +8,7 @@ Without `DOORMAN_SITES`, the server answers for an example site on `agent.exampl
 
 **Setting up a server?** Follow [docs/setup.md](docs/setup.md), step by step. `npm run setup` asks a few questions and prints the `DOORMAN_SITES` value and the other settings to paste into Vercel.
 
-Install guides: [drmn.ai/docs](https://drmn.ai/docs) and [doorman-install.md](https://drmn.ai/docs/doorman-install.md).
+This repository is [doorman-server](https://github.com/drmn-ai/doorman-server). The WordPress plugin is [wp-doorman-ai](https://github.com/drmn-ai/wp-doorman-ai). The Personal Agent client is [poppy-client](https://github.com/drmn-ai/poppy-client). Install guides: [drmn.ai/docs](https://drmn.ai/docs) and [doorman-install.md](https://drmn.ai/docs/doorman-install.md).
 
 ## License
 
@@ -21,7 +21,7 @@ Apache License 2.0. See [LICENSE](LICENSE). Copyright 2026 Arnaud Budkiewicz.
 - **Vercel** runs it. `vercel.json` builds with `npm ci` and `npm run typecheck`, serves `public/`, and sends every path except `/assets/*` to `api/index.ts` (60s). `api/maintain.ts` is a private scheduled function with no public URL. It runs at 10:17 UTC (`17 10 * * *`): recrawl, close conversations idle for a day, delete closed ones after 90 days, and drop expired cache rows.
 - **Postgres** holds sessions, conversations, pages, and rate-limit counters. The driver uses `prepare: false`, so a pooled URL works. Tables are created on the first request and by `npm run migrate`. There is no migrations directory. The schema is `SCHEMA` in `src/store.ts`.
 
-Chat calls an OpenAI-compatible `POST {base_url}/chat/completions`. The example site uses xAI (`https://api.x.ai/v1`, `grok-4.7`, `reasoning_effort: low`). Voice is a separate choice. The default is xAI: `POST {base_url}/realtime/client_secrets`, then `wss://{host}/v1/realtime`. Set `voice_provider` to `deepgram` to use [Deepgram's Voice Agent](https://developers.deepgram.com/docs/build-a-voice-agent) instead. Another host works for chat when it speaks that chat API. Leave the xAI voice settings unless that host implements the same voice API.
+Chat and voice are chosen separately. Chat calls an OpenAI-compatible `POST {ai.base_url}/chat/completions` with the key named by `ai.api_key_env`. The example site uses xAI (`https://api.x.ai/v1`, `grok-4.7`, `reasoning_effort: low`). Any host that speaks that chat API works: set `ai.base_url`, `ai.model`, and `ai.api_key_env`. Voice does not follow that host. It is `xai` by default, which calls `POST {ai.base_url}/realtime/client_secrets` and opens `wss://{host}/v1/realtime`, or `deepgram` for [Deepgram's Voice Agent](https://developers.deepgram.com/docs/build-a-voice-agent). Leave `ai.voice_model` and `ai.voice_name` (defaults `grok-voice-latest` and `eve`) unless the chat host implements that same xAI voice API. Deepgram voice ignores them.
 
 The server does not capture leads, sign-ins, or orders. It gives information from public pages. It cannot book, sign up, or change accounts.
 
@@ -38,7 +38,7 @@ npm run typecheck
 
 `npm test` needs Postgres at `TEST_DATABASE_URL`. If that variable is unset, the default is `postgres://doorman:doorman@localhost:5432/doorman_test`. Do not point tests at a production database.
 
-`DOORMAN_PLUGIN_DIR` is optional. When it is unset, tests still pass. When it points at a checkout whose `assets/` folder contains `widget.js` and `mic-worklet.js`, those tests also check that `public/assets` matches that checkout.
+`DOORMAN_PLUGIN_DIR` is optional. When it is unset, tests still pass. When it points at a [wp-doorman-ai](https://github.com/drmn-ai/wp-doorman-ai) checkout whose `assets/` folder contains `widget.js` and `mic-worklet.js`, those tests also check that `public/assets` matches that checkout. `npm run sync-assets -- /path/to/wp-doorman-ai` copies those two files here.
 
 ```sh
 npm run migrate   # needs DATABASE_URL or POSTGRES_URL
@@ -80,13 +80,15 @@ Set `DOORMAN_SITES` to a JSON array with one object per site. The fields are `Si
 - `origins` are the exact `Origin` values allowed to call `/v1/*` (scheme and host, no path, no trailing slash). The default is the origin of `website` alone.
 - Brand voice: `instructions`, `assistant_name`, `description`, `text.title`, `text.greeting`. Leave `instructions` out for the default voice: a short, friendly assistant that answers only from the pages it was given.
 - `ai`, `limits`, `text` and `deepgram` take only the fields you change. The rest keep the defaults in `src/sites.ts` (xAI `grok-4.7`, xAI voice `eve`, key in `XAI_API_KEY`, 500 replies a day).
-- Voice provider: omit `voice_provider`, or set it to `xai`, and voice stays on xAI. Set `voice_provider` to `deepgram` to use Deepgram for calls. `DOORMAN_VOICE_PROVIDER` is the deployment default when a site omits the field. A site's own value wins. Chat is unchanged either way.
+- Voice provider: omit `voice_provider`, or set it to `xai`, and voice stays on xAI. Set `voice_provider` to `deepgram` to use Deepgram for calls. `DOORMAN_VOICE_PROVIDER` is the deployment default when a site omits the field. A site's own value wins. Chat stays on `ai.base_url`, `ai.model`, and `ai.api_key_env` either way, so Deepgram voice can sit next to xAI, OpenAI, or any other compatible chat host.
 
 A host that is not a site's `domain` and not in `DOORMAN_ALIASES` gets HTTP 404. A call whose `Origin` is not in `origins` gets HTTP 403.
 
 ### Voice providers
 
-Voice is off when `voice` is false, or when that provider's key is missing. The widget then has no microphone button. Text chat keeps using `ai.base_url`, `ai.model`, and `ai.api_key_env`.
+Voice is off when `voice` is false, or when that provider's key is missing. The widget then has no microphone button.
+
+Text chat always uses `ai.base_url`, `ai.model`, and `ai.api_key_env`, including when voice is Deepgram. The example names `XAI_API_KEY` and `https://api.x.ai/v1`. To use OpenAI, or another compatible host, for chat while Deepgram handles calls, set those three fields and put that host's key in the variable `ai.api_key_env` names. `DOORMAN_AI_BASE_URL` replaces `ai.base_url` for a local chat stand-in, and for xAI voice. It leaves a Deepgram socket alone.
 
 **xAI (default).** `POST /v1/voice/session` calls `{ai.base_url}/realtime/client_secrets` and returns `provider: "xai"`, a short-lived token, and the realtime session (voice `ai.voice_name`, default `eve`). The widget opens `wss://{host}/v1/realtime` with the `xai-client-secret.` subprotocol. Same limits as before: 4 sessions per 10 minutes per visitor, `limits.daily_voice` per day (default 40), and `limits.voice_minutes` per call (default 5).
 
@@ -143,8 +145,13 @@ Production environment variables (set in the dashboard under Settings, Environme
 | `DOORMAN_SITES` | JSON list of the sites this deployment answers for. See [Configure the site](#configure-the-site). |
 | `DATABASE_URL` | Postgres URL for this project only. `POSTGRES_URL` is the fallback. |
 | `XAI_API_KEY` | Provider key named by `ai.api_key_env` (default `XAI_API_KEY`). Chat uses it. xAI voice uses it too. |
-| `DEEPGRAM_API_KEY` | Deepgram key, only when voice uses Deepgram. The browser never receives it. |
+| `DEEPGRAM_API_KEY` | Deepgram key, only when voice uses Deepgram. The browser never receives it. Chat does not use it. |
 | `DOORMAN_VOICE_PROVIDER` | Optional. `xai` (default) or `deepgram`, for sites that don't set `voice_provider`. |
+| `DEEPGRAM_VOICE` | Optional Aura model when the site omits `deepgram.voice`. Default `aura-2-thalia-en`. |
+| `DEEPGRAM_LISTEN_MODEL` | Optional speech-to-text model when the site omits `deepgram.listen_model`. Default `nova-3`. |
+| `DEEPGRAM_THINK_PROVIDER` | Optional managed think provider when the site omits `deepgram.think_provider`. Default `open_ai`. |
+| `DEEPGRAM_THINK_MODEL` | Optional think model when the site omits `deepgram.think_model`. Default `gpt-4o-mini`. |
+| `DEEPGRAM_ENDPOINT` | Optional Voice Agent WebSocket when the site omits `deepgram.endpoint`. Default `wss://agent.deepgram.com/v1/agent/converse`. |
 | `VISITOR_SALT` | Long random secret. `openssl rand -hex 32`. |
 | `DOORMAN_ALIASES` | JSON of extra hosts to site id. Include the `*.vercel.app` host, for example `{"doorman-server.vercel.app":"example"}`. Use the real project host. |
 | `DOORMAN_POSITION` | One of the five positions below. Default `bottom-right`. |
@@ -204,7 +211,7 @@ The widget only calls back from origins listed in `origins`.
 
 ## poppy.json
 
-The agent host generates its own document at `https://agent.example.com/.well-known/poppy.json`. Do not hand-write that one. `organization.domain` is the agent host. `endpoint` is `https://agent.example.com/v1/conversations`. `auth` is `{ "disabled": true }`. If `agents` is false in the site config, that URL returns 404. `logo_uri` is included only when the site config sets an https URL. The response is cached for 5 minutes and allows any origin.
+Personal agents talk to this host with [poppy-client](https://github.com/drmn-ai/poppy-client). The agent host generates its own document at `https://agent.example.com/.well-known/poppy.json`. Do not hand-write that one. `organization.domain` is the agent host. `endpoint` is `https://agent.example.com/v1/conversations`. `auth` is `{ "disabled": true }`. If `agents` is false in the site config, that URL returns 404. `logo_uri` is included only when the site config sets an https URL. The response is cached for 5 minutes and allows any origin.
 
 ```json
 {
@@ -246,7 +253,7 @@ Unknown ids return 404 `conversation_not_found`. Other methods on the collection
 The app's own caps are per site, set by `limits` in `DOORMAN_SITES` (defaults in `src/sites.ts`) and in `src/app.ts`:
 
 - Chat: 20 messages per 5 minutes per visitor, then HTTP 429 with `{"message":"You're sending messages quickly. Please wait a few minutes."}`.
-- Voice: 4 sessions per 10 minutes per visitor, and 40 sessions per day, 5 minutes each, then HTTP 429.
+- Voice, for both xAI and Deepgram: 4 sessions per 10 minutes per visitor, and 40 sessions per day, 5 minutes each, then HTTP 429.
 - Search: 40 requests per 10 minutes per visitor, then HTTP 429 with `{"message":"Too many searches."}`. `/v1/search` only answers when `voice` is true.
 - Replies: 500 per day across chat and personal agents. Past that, the HTTP status is still 200 and the reply is `The assistant has answered as many questions as it can today. Please try again tomorrow, or use the contact page.`
 - Personal agents: 300 requests per minute.
