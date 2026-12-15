@@ -309,6 +309,11 @@ function siteFromInput(item: unknown, index: number, allowHttp: boolean, env: No
 		: { ...DEEPGRAM_DEFAULTS };
 	const leads = readLeadConfig(input.leads, allowHttp, fail);
 	const orders = readOrderConfig(input.orders, allowHttp, fail);
+	// A visitor who types an order number and email to look up an order has not agreed to be
+	// contacted, and the same email would be in reach of capture_lead. One site gets one or the other.
+	if (orders.url !== '' && leads.enabled) {
+		fail('orders', 'needs "leads": { "enabled": false } on the same site: lead capture and order lookup cannot be on together');
+	}
 
 	return {
 		id,

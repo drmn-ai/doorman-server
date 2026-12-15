@@ -89,36 +89,38 @@ export function orderNumber(raw: unknown): string {
 	return /^[!#-[\]-~]{1,32}$/.test(value) ? value : '';
 }
 
-/**
- * The words the visitor typed, each cut at spaces and quotes, with the brackets and sentence
- * punctuation around it taken off: `(#1001),` gives `#1001`. The word as typed is kept too.
- */
+/** The words the visitor typed, cut at spaces and quotes, in lower case. */
 function typedWords(userText: string): string[] {
-	const words: string[] = [];
-	for (const word of userText.split(/[\s"]+/)) {
-		const bare = word.replace(/^[(<[{']+/, '').replace(/[.,;:!?)>\]}']+$/, '');
-		for (const w of [word, bare]) {
-			if (w !== '') {
-				words.push(w.toLowerCase());
-			}
-		}
-	}
-	return words;
+	return userText.split(/[\s"]+/).filter((w) => w !== '').map((w) => w.toLowerCase());
 }
 
 /**
- * True when the visitor typed this whole order number as one word. `1001` does not match `ACME-1001`
- * or `1001#`, because a store's prefix or suffix is part of the order number. A leading `#` is ignored.
+ * True when the visitor typed this whole order number as one word. `number` is the value that is
+ * signed and sent, as `orderNumber` returns it, and a typed word matches it once one leading `#` is
+ * taken off, so `#1001` and `1001` both give `1001`, and `##1001` gives `#1001`. Brackets around the
+ * word and sentence punctuation after it are also taken off, so `(#1001),` counts. Letters, digits and
+ * other symbols stay, so `1001` does not match `1001#` or `ACME-1001`. Case is ignored, so services
+ * should match order names without case.
  */
 export function numberWasGiven(number: string, userText: string): boolean {
-	const want = number.toLowerCase().replace(/^#/, '');
-	return typedWords(userText).some((w) => w.replace(/^#/, '') === want);
+	const want = number.toLowerCase();
+	return want !== '' && typedWords(userText).some((w) => {
+		const bare = w.replace(/^[(<[{']+/, '').replace(/[.,;:!?)>\]}']+$/, '');
+		return w.replace(/^#/, '') === want || bare.replace(/^#/, '') === want;
+	});
 }
 
-/** True when the visitor typed this whole email address as one word, not inside a longer address. */
+/**
+ * True when the visitor typed this whole email address as one word. Only `<`, `(`, `>`, `)` around it
+ * and sentence punctuation after it are taken off; characters that may start an address, such as
+ * `{`, stay, so `{ada@example.com` does not authorize `ada@example.com`.
+ */
 export function emailWasTyped(email: string, userText: string): boolean {
 	const want = email.trim().toLowerCase();
-	return typedWords(userText).some((w) => w === want || w.replace(/^mailto:/, '') === want);
+	return want !== '' && typedWords(userText).some((w) => {
+		const bare = w.replace(/^mailto:/, '').replace(/^[<(]+/, '').replace(/[.,;:!?]*[>)]*[.,;:!?]*$/, '');
+		return bare === want;
+	});
 }
 
 /** The fields the assistant may repeat. Text is cut short; anything else the service sends is dropped. */
