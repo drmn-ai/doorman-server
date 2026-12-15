@@ -162,6 +162,24 @@ npm run crawl -- example
 
 Output looks like `example: 12 pages read`. A page that leaves the sitemap is deleted. A fetch that fails is kept.
 
+## Order lookup
+
+Off unless a site sets `orders`. When it is on, website chat can look up one order for a visitor who gives the order number and the email used on the order. Voice and personal agents don't get the tool.
+
+The server never calls a shop platform itself. It POSTs `{"site_id", "order_number", "email"}` to the site's order service at `orders.url`, signed like a lead webhook: `X-Doorman-Timestamp` and `X-Doorman-Signature: sha256=<hex>`, the HMAC-SHA256 of `timestamp + "." + raw JSON body`, keyed with the secret in the environment variable `orders.secret_env`. The secret is required. The service answers `{"found": true, "order": {...}}` only when the number and the email match, and `{"found": false}` otherwise. The fields the assistant may repeat are `order_number`, `status`, `date`, `items`, `total`, `shipping` and `tracking` (a list); anything else is dropped. A miss and a wrong email read the same to the visitor.
+
+The email must appear in the visitor's own messages, the number may only use letters, digits, `-` and `_` (a leading `#` is dropped), and each visitor gets 8 lookups per 10 minutes. Any service that follows this contract works, whatever the shop platform.
+
+```json
+{
+  "id": "acme",
+  "domain": "agent.acme.com",
+  "website": "https://www.acme.com/",
+  "name": "Acme",
+  "orders": { "url": "https://orders.acme.com/api/orders", "secret_env": "ACME_ORDERS_SECRET" }
+}
+```
+
 ## Deploy on Vercel
 
 Use a new Vercel project for this doorman only. Framework **Other**. Root directory unchanged. Vercel Hobby is enough. `vercel.json` already sets the install command, the typecheck build, and `outputDirectory` to `public`.

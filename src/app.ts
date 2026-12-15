@@ -16,6 +16,7 @@ import { siteForHost, type SiteConfig } from './sites.ts';
 import type { Cache, Db } from './store.ts';
 import { postJson, safeGet } from './http.ts';
 import { CAPTURE_LEAD_TOOL, handoffReminder, submitLead, type LeadDeps } from './leads.ts';
+import { LOOKUP_ORDER_TOOL, lookupGuestOrder } from './orders.ts';
 import { DEEPGRAM_SAMPLE_RATE, deepgramProtocols, deepgramSettings, grantDeepgramToken } from './voice/deepgram.ts';
 
 export interface AppDeps {
@@ -137,6 +138,7 @@ export function createApp(deps: AppDeps): Hono {
 			assistant_name: config.assistant_name,
 			max_reply_tokens: config.limits.max_reply_tokens,
 			leads: config.leads.enabled,
+			orders: config.orders.url !== '',
 		}, deps.post);
 		const limits = new Limits(deps.cache, config.id);
 		const budgeted = new BudgetedBrain(brain, limits, config.limits.daily_replies);
@@ -323,6 +325,23 @@ export function createApp(deps: AppDeps): Hono {
 				return JSON.stringify(result.outcome);
 			},
 		}] : [];
+		if (s.config.orders.url !== '') {
+			tools.push({
+				...LOOKUP_ORDER_TOOL,
+				parameters: { ...LOOKUP_ORDER_TOOL.parameters },
+				async call(args: unknown) {
+					const record = args !== null && typeof args === 'object' ? args as Record<string, unknown> : {};
+					return lookupGuestOrder({
+						siteId: s.config.id,
+						orders: s.config.orders,
+						limits: s.limits,
+						env,
+						...(deps.post ? { post: deps.post } : {}),
+						permitPrivate: env.DOORMAN_ALLOW_PRIVATE === '1',
+					}, { order_number: record.order_number, email: record.email, userText, visitor: visitor(clientIp(c)) });
+				},
+			});
+		}
 		let reply = '';
 		try {
 			reply = (await s.budgeted.reply(messages, { channel: 'web', tools })).trim();

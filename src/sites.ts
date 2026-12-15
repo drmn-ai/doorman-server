@@ -10,6 +10,7 @@
  * Voice is separate: xAI unless voice_provider is deepgram. The Deepgram key is DEEPGRAM_API_KEY.
  */
 import { LEAD_DEFAULTS, readLeadConfig, type LeadConfig } from './leads.ts';
+import { ORDER_DEFAULTS, readOrderConfig, type OrderConfig } from './orders.ts';
 import { DEEPGRAM_DEFAULTS, readDeepgramConfig, readVoiceProvider, voiceEnvActive, type DeepgramConfig, type VoiceEnv, type VoiceProvider } from './voice/deepgram.ts';
 
 export interface SiteConfig {
@@ -64,6 +65,11 @@ export interface SiteConfig {
 	 * Set enabled to false to keep the assistant information-only.
 	 */
 	leads: LeadConfig;
+	/**
+	 * Guest order lookup in website chat. Off until `url` names the site's order service, which
+	 * gets the order number and email signed with the secret in `secret_env`. See src/orders.ts.
+	 */
+	orders: OrderConfig;
 }
 
 /** Sample site, used when DOORMAN_SITES is unset. A real deployment lists its own sites there. */
@@ -104,15 +110,17 @@ const EXAMPLE: SiteConfig = {
 		unavailable: "Sorry, I can't answer right now. Please try again later.",
 	},
 	leads: { ...LEAD_DEFAULTS },
+	orders: { ...ORDER_DEFAULTS },
 };
 
 /** A site as written in DOORMAN_SITES: `id`, `domain`, `website` and `name` are required, the rest is optional. */
-type SiteInput = Partial<Omit<SiteConfig, 'ai' | 'limits' | 'text' | 'deepgram' | 'leads'>> & {
+type SiteInput = Partial<Omit<SiteConfig, 'ai' | 'limits' | 'text' | 'deepgram' | 'leads' | 'orders'>> & {
 	ai?: Partial<SiteConfig['ai']>;
 	limits?: Partial<SiteConfig['limits']>;
 	text?: Partial<SiteConfig['text']>;
 	deepgram?: Partial<SiteConfig['deepgram']>;
 	leads?: Partial<SiteConfig['leads']>;
+	orders?: Partial<SiteConfig['orders']>;
 };
 
 type Json = Record<string, unknown>;
@@ -205,6 +213,7 @@ function applyVoiceEnv(base: SiteConfig, env: NodeJS.ProcessEnv): SiteConfig {
 		limits: { ...base.limits },
 		text: { ...base.text },
 		leads: { ...base.leads },
+		orders: { ...base.orders },
 		voice_provider,
 		deepgram: readDeepgramConfig(undefined, base.voice && voice_provider === 'deepgram' ? (env as VoiceEnv) : {}, fail),
 	};
@@ -299,6 +308,7 @@ function siteFromInput(item: unknown, index: number, allowHttp: boolean, env: No
 		? readDeepgramConfig(input.deepgram, env as VoiceEnv, fail)
 		: { ...DEEPGRAM_DEFAULTS };
 	const leads = readLeadConfig(input.leads, allowHttp, fail);
+	const orders = readOrderConfig(input.orders, allowHttp, fail);
 
 	return {
 		id,
@@ -338,6 +348,7 @@ function siteFromInput(item: unknown, index: number, allowHttp: boolean, env: No
 			unavailable: str('text.unavailable', text.unavailable, EXAMPLE.text.unavailable),
 		},
 		leads,
+		orders,
 	};
 }
 
