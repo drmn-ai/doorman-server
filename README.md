@@ -166,9 +166,26 @@ Output looks like `example: 12 pages read`. A page that leaves the sitemap is de
 
 Off unless a site sets `orders`. When it is on, website chat can look up one order for a visitor who gives the order number and the email used on the order. Voice and personal agents don't get the tool.
 
-The server never calls a shop platform itself. It POSTs `{"site_id", "order_number", "email"}` to the site's order service at `orders.url`, signed like a lead webhook: `X-Doorman-Timestamp` and `X-Doorman-Signature: sha256=<hex>`, the HMAC-SHA256 of `timestamp + "." + raw JSON body`, keyed with the secret in the environment variable `orders.secret_env`. The secret is required. The service answers `{"found": true, "order": {...}}` only when the number and the email match, and `{"found": false}` otherwise. The fields the assistant may repeat are `order_number`, `status`, `date`, `items`, `total`, `shipping` and `tracking` (a list); anything else is dropped. A miss and a wrong email read the same to the visitor.
+The server never calls a shop platform itself. It POSTs `{"site_id", "order_number", "email"}` to the site's order service at `orders.url`, signed like a lead webhook: `X-Doorman-Timestamp` and `X-Doorman-Signature: sha256=<hex>`, the HMAC-SHA256 of `timestamp + "." + raw JSON body`, keyed with the secret in the environment variable `orders.secret_env`. The secret is required. The service answers `{"found": true, "order": {...}}` only when the number and the email match, and `{"found": false}` otherwise. The fields the assistant may repeat are `order_number`, `status`, `date`, `items`, `total` and `shipping`, each a string, and `tracking`, a list of strings; anything else, and any field of another type, is dropped. A miss and a wrong email read the same to the visitor. A full answer looks like this:
 
-The email must appear in the visitor's own messages, the number may only use letters, digits, `-` and `_` (a leading `#` is dropped), and each visitor gets 8 lookups per 10 minutes. Any service that follows this contract works, whatever the shop platform.
+```json
+{
+  "found": true,
+  "order": {
+    "order_number": "#1001",
+    "status": "Paid, Fulfilled",
+    "date": "2026-12-01",
+    "items": "2 × Blue scarf, 1 × Hat",
+    "total": "49.00 EUR",
+    "shipping": "Standard",
+    "tracking": ["UPS 1Z999 https://ups.example/track/1Z999"]
+  }
+}
+```
+
+The order number and the email must both appear in the visitor's own messages. The number may use any visible ASCII character except `"` and `\`, up to 32 characters (a leading `#` is dropped), so store prefixes and suffixes such as `ACME-1001` or `1001#` work. Each visitor gets 8 lookups per 10 minutes. Any service that follows this contract works, whatever the shop platform.
+
+The order summary goes to the site's AI provider along with the rest of the chat, so the assistant can phrase the answer. Keep the service's answer to the fields above.
 
 ```json
 {

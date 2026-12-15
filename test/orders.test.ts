@@ -8,7 +8,7 @@ import { ChatBrain } from '../src/core/brain.ts';
 import type { Knowledge } from '../src/core/knowledge.ts';
 import type { HttpResponse } from '../src/http.ts';
 import { leadSignature } from '../src/leads.ts';
-import { ORDER_NOT_FOUND, lookupGuestOrder, orderNumber, type OrderDeps } from '../src/orders.ts';
+import { ORDER_NOT_FOUND, lookupGuestOrder, numberWasGiven, orderNumber, type OrderDeps } from '../src/orders.ts';
 import { sitesFromEnv, type SiteConfig } from '../src/sites.ts';
 import { SITE, testApp } from './helpers.ts';
 
@@ -43,7 +43,19 @@ test('order numbers keep a plain id and drop a leading #', () => {
 	assert.equal(orderNumber(' A-1001 '), 'A-1001');
 	assert.equal(orderNumber('1001; DROP'), '');
 	assert.equal(orderNumber('name:* OR 1'), '');
+	assert.equal(orderNumber('1001#'), '1001#');
+	assert.equal(orderNumber('1001"'), '');
+	assert.equal(orderNumber('1001\\'), '');
+	assert.equal(orderNumber('x'.repeat(33)), '');
 	assert.equal(orderNumber(42), '');
+});
+
+test('the order number must be in the visitor\'s own words, not inside a longer number', () => {
+	assert.equal(numberWasGiven('1001', 'where is order #1001?'), true);
+	assert.equal(numberWasGiven('a-1001', 'Order A-1001 please'), true);
+	assert.equal(numberWasGiven('1001#', 'it is 1001#, thanks'), true);
+	assert.equal(numberWasGiven('1001', 'my order is 10010'), false);
+	assert.equal(numberWasGiven('1001', 'I have no number'), false);
 });
 
 function deps(post: OrderDeps['post'], allow = true): OrderDeps {
@@ -63,7 +75,7 @@ test('a lookup is signed, carries only the site, number and email, and returns a
 		seen.push({ url, headers, json });
 		return { status: 200, headers: new Headers(), body: JSON.stringify({ found: true, order: ORDER }) };
 	};
-	const out = JSON.parse(await lookupGuestOrder(deps(post), { order_number: '#1001', email: 'Ada@Example.com', userText: 'my email is ada@example.com', visitor: 'v1' }));
+	const out = JSON.parse(await lookupGuestOrder(deps(post), { order_number: '#1001', email: 'Ada@Example.com', userText: 'order #1001, my email is ada@example.com', visitor: 'v1' }));
 	assert.equal(out.found, true);
 	assert.equal(out.order.order_number, '#1001');
 	assert.deepEqual(out.order.tracking, ['UPS 1Z999 https://ups.example/track/1Z999']);
@@ -79,7 +91,7 @@ test('a lookup is signed, carries only the site, number and email, and returns a
 test('a miss, a wrong email and a broken answer all read the same', async () => {
 	for (const answer of [{ found: false }, { found: true, order: {} }, 'not json']) {
 		const post = async (): Promise<HttpResponse> => ({ status: 200, headers: new Headers(), body: typeof answer === 'string' ? answer : JSON.stringify(answer) });
-		const out = JSON.parse(await lookupGuestOrder(deps(post), { order_number: '1001', email: 'ada@example.com', userText: 'ada@example.com', visitor: 'v1' }));
+		const out = JSON.parse(await lookupGuestOrder(deps(post), { order_number: '1001', email: 'ada@example.com', userText: 'order 1001, ada@example.com', visitor: 'v1' }));
 		assert.deepEqual(out, { found: false, message: ORDER_NOT_FOUND });
 	}
 });
@@ -92,18 +104,20 @@ test('the service is not called for an invented email, a bad number, or a visito
 	};
 	const invented = JSON.parse(await lookupGuestOrder(deps(post), { order_number: '1001', email: 'ada@example.com', userText: 'where is my order 1001', visitor: 'v1' }));
 	assert.match(invented.message, /own words/);
-	const bad = JSON.parse(await lookupGuestOrder(deps(post), { order_number: '1001 OR email:*', email: 'ada@example.com', userText: 'ada@example.com', visitor: 'v1' }));
+	const inventedNumber = JSON.parse(await lookupGuestOrder(deps(post), { order_number: '1002', email: 'ada@example.com', userText: 'my order is 1001, ada@example.com', visitor: 'v1' }));
+	assert.match(inventedNumber.message, /order number does not appear/);
+	const bad = JSON.parse(await lookupGuestOrder(deps(post), { order_number: '1001 OR email:*', email: 'ada@example.com', userText: 'order 1001, ada@example.com', visitor: 'v1' }));
 	assert.match(bad.message, /order number cannot be used/);
-	const limited = JSON.parse(await lookupGuestOrder(deps(post, false), { order_number: '1001', email: 'ada@example.com', userText: 'ada@example.com', visitor: 'v1' }));
+	const limited = JSON.parse(await lookupGuestOrder(deps(post, false), { order_number: '1001', email: 'ada@example.com', userText: 'order 1001, ada@example.com', visitor: 'v1' }));
 	assert.match(limited.message, /Too many/);
 	assert.equal(calls, 0);
 });
 
 test('a missing secret or a failing service gives an unavailable message, not a miss', async () => {
 	const post = async (): Promise<HttpResponse> => ({ status: 500, headers: new Headers(), body: '' });
-	const failing = JSON.parse(await lookupGuestOrder(deps(post), { order_number: '1001', email: 'ada@example.com', userText: 'ada@example.com', visitor: 'v1' }));
+	const failing = JSON.parse(await lookupGuestOrder(deps(post), { order_number: '1001', email: 'ada@example.com', userText: 'order 1001, ada@example.com', visitor: 'v1' }));
 	assert.match(failing.message, /not available/);
-	const noSecret = JSON.parse(await lookupGuestOrder({ ...deps(post), env: {} }, { order_number: '1001', email: 'ada@example.com', userText: 'ada@example.com', visitor: 'v1' }));
+	const noSecret = JSON.parse(await lookupGuestOrder({ ...deps(post), env: {} }, { order_number: '1001', email: 'ada@example.com', userText: 'order 1001, ada@example.com', visitor: 'v1' }));
 	assert.match(noSecret.message, /not available/);
 });
 

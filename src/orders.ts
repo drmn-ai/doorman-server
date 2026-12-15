@@ -76,13 +76,23 @@ export function orderInstructions(): string {
 	return `When a visitor asks about an order, ask for the order number and the email address used on the order, then call ${LOOKUP_ORDER_TOOL.name} with both. Tell them only what the tool returns. If it reports no match, say the order number and email did not match. Do not guess which one was wrong, and do not say whether an order with that number exists. Looking up an order is the only thing you can do with it: you cannot cancel, change, refund, or return it.`;
 }
 
-/** Keeps `#1001`, `1001`, `A-1001`. Anything else is refused before it leaves the server. */
+/**
+ * Keeps `#1001`, `1001`, `A-1001`, `1001#`: shops let a store add a prefix or suffix with symbols, so
+ * any visible ASCII is allowed except `"` and `\\`, up to 32 characters. A leading `#` is dropped.
+ * Anything else is refused before it leaves the server.
+ */
 export function orderNumber(raw: unknown): string {
 	if (typeof raw !== 'string') {
 		return '';
 	}
 	const value = raw.trim().replace(/^#/, '');
-	return /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/.test(value) ? value : '';
+	return /^[!#-[\]-~]{1,32}$/.test(value) ? value : '';
+}
+
+/** True when the visitor typed this order number themselves, not run into other letters or digits. */
+export function numberWasGiven(number: string, userText: string): boolean {
+	const escaped = number.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+	return new RegExp(`(^|[^A-Za-z0-9])${escaped}($|[^A-Za-z0-9])`, 'i').test(userText);
 }
 
 /** The fields the assistant may repeat. Text is cut short; anything else the service sends is dropped. */
@@ -131,7 +141,7 @@ export interface OrderDeps {
 export interface OrderRequest {
 	order_number: unknown;
 	email: unknown;
-	/** Everything the visitor typed in this chat. The email must appear in it. */
+	/** Everything the visitor typed in this chat. The order number and the email must appear in it. */
 	userText: string;
 	/** Rate-limit bucket for this visitor. */
 	visitor: string;
@@ -143,6 +153,9 @@ export async function lookupGuestOrder(deps: OrderDeps, req: OrderRequest): Prom
 	const number = orderNumber(req.order_number);
 	if (number === '') {
 		return say({ found: false, message: 'That order number cannot be used. Ask the visitor for the order number exactly as it appears on their confirmation, such as #1001.' });
+	}
+	if (!numberWasGiven(number, req.userText)) {
+		return say({ found: false, message: "That order number does not appear in the visitor's own words. Ask them to type it, and wait. Do not invent an order number." });
 	}
 	const email = typeof req.email === 'string' ? req.email.trim().toLowerCase() : '';
 	if (!emailOk(email)) {
