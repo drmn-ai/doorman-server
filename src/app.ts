@@ -290,8 +290,9 @@ export function createApp(deps: AppDeps): Hono {
 		}
 		const list = input !== null && typeof input === 'object' && Array.isArray((input as { messages?: unknown }).messages) ? (input as { messages: unknown[] }).messages : [];
 		const messages: ChatMessage[] = [];
-		// What the visitor typed, for the order lookup's checks. A message cut at 2,000 characters
-		// loses its last word here, so a number or email cut in two can't pass as typed.
+		// What the visitor typed, for the lead and order checks. When the 2,000-character cut falls
+		// inside a word, that word is dropped here, so a number or email cut in two can't pass as typed.
+		// A word that ends right at the cut is whole and stays.
 		const typed: string[] = [];
 		for (const m of list.slice(-12)) {
 			const role = m !== null && typeof m === 'object' ? (m as { role?: unknown }).role : null;
@@ -301,7 +302,7 @@ export function createApp(deps: AppDeps): Hono {
 				const kept = chars.slice(0, 2000).join('');
 				messages.push({ role, content: kept });
 				if (role === 'user') {
-					typed.push(chars.length > 2000 ? kept.replace(/\S*$/, '') : kept);
+					typed.push(chars.length > 2000 && /\S/.test(chars[2000]) ? kept.slice(0, lastSpace(kept) + 1) : kept);
 				}
 			}
 		}
@@ -577,4 +578,14 @@ export function createApp(deps: AppDeps): Hono {
 	app.notFound((c) => c.text('Not found.', 404, { 'Cache-Control': 'no-store' }));
 
 	return app;
+}
+
+/** Index of the last whitespace character in `text`, or -1. */
+function lastSpace(text: string): number {
+	for (let i = text.length - 1; i >= 0; i--) {
+		if (/\s/.test(text[i])) {
+			return i;
+		}
+	}
+	return -1;
 }

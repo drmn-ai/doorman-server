@@ -89,6 +89,30 @@ export function orderNumber(raw: unknown): string {
 	return /^[!#-[\]-~]{1,32}$/.test(value) ? value : '';
 }
 
+const OPENERS = new Set(['(', '<', '[', '{', "'"]);
+const NUMBER_TAIL = new Set(['.', ',', ';', ':', '!', '?', ')', '>', ']', '}', "'"]);
+const PUNCTUATION = new Set(['.', ',', ';', ':', '!', '?']);
+const EMAIL_OPENERS = new Set(['<', '(']);
+const EMAIL_CLOSERS = new Set(['>', ')']);
+
+/** Drops characters in `set` from the start, in one pass, so long visitor words cost linear time. */
+function trimStart(word: string, set: Set<string>): string {
+	let i = 0;
+	while (i < word.length && set.has(word[i])) {
+		i++;
+	}
+	return word.slice(i);
+}
+
+/** Drops characters in `set` from the end, in one pass. */
+function trimEnd(word: string, set: Set<string>): string {
+	let j = word.length;
+	while (j > 0 && set.has(word[j - 1])) {
+		j--;
+	}
+	return word.slice(0, j);
+}
+
 /** The words the visitor typed, cut at spaces and quotes, in lower case. */
 function typedWords(userText: string): string[] {
 	return userText.split(/[\s"]+/).filter((w) => w !== '').map((w) => w.toLowerCase());
@@ -105,7 +129,7 @@ function typedWords(userText: string): string[] {
 export function numberWasGiven(number: string, userText: string): boolean {
 	const want = number.toLowerCase();
 	return want !== '' && typedWords(userText).some((w) => {
-		const bare = w.replace(/^[(<[{']+/, '').replace(/[.,;:!?)>\]}']+$/, '');
+		const bare = trimEnd(trimStart(w, OPENERS), NUMBER_TAIL);
 		return w.replace(/^#/, '') === want || bare.replace(/^#/, '') === want;
 	});
 }
@@ -118,7 +142,7 @@ export function numberWasGiven(number: string, userText: string): boolean {
 export function emailWasTyped(email: string, userText: string): boolean {
 	const want = email.trim().toLowerCase();
 	return want !== '' && typedWords(userText).some((w) => {
-		const bare = w.replace(/^mailto:/, '').replace(/^[<(]+/, '').replace(/[.,;:!?]*[>)]*[.,;:!?]*$/, '');
+		const bare = trimEnd(trimEnd(trimEnd(trimStart(w.replace(/^mailto:/, ''), EMAIL_OPENERS), PUNCTUATION), EMAIL_CLOSERS), PUNCTUATION);
 		return bare === want;
 	});
 }
