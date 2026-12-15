@@ -7,7 +7,7 @@
  * A missing order and a wrong email give the visitor the same sentence, so a reply cannot tell
  * which one was wrong.
  */
-import { leadSignature, emailOk, emailWasGiven, leadWebhookProblem } from './leads.ts';
+import { leadSignature, emailOk, leadWebhookProblem } from './leads.ts';
 import { safePost, type HttpResponse } from './http.ts';
 import type { Limits } from './limits.ts';
 
@@ -89,10 +89,36 @@ export function orderNumber(raw: unknown): string {
 	return /^[!#-[\]-~]{1,32}$/.test(value) ? value : '';
 }
 
-/** True when the visitor typed this order number themselves, not run into other letters or digits. */
+/**
+ * The words the visitor typed, each cut at spaces and quotes, with the brackets and sentence
+ * punctuation around it taken off: `(#1001),` gives `#1001`. The word as typed is kept too.
+ */
+function typedWords(userText: string): string[] {
+	const words: string[] = [];
+	for (const word of userText.split(/[\s"]+/)) {
+		const bare = word.replace(/^[(<[{']+/, '').replace(/[.,;:!?)>\]}']+$/, '');
+		for (const w of [word, bare]) {
+			if (w !== '') {
+				words.push(w.toLowerCase());
+			}
+		}
+	}
+	return words;
+}
+
+/**
+ * True when the visitor typed this whole order number as one word. `1001` does not match `ACME-1001`
+ * or `1001#`, because a store's prefix or suffix is part of the order number. A leading `#` is ignored.
+ */
 export function numberWasGiven(number: string, userText: string): boolean {
-	const escaped = number.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-	return new RegExp(`(^|[^A-Za-z0-9])${escaped}($|[^A-Za-z0-9])`, 'i').test(userText);
+	const want = number.toLowerCase().replace(/^#/, '');
+	return typedWords(userText).some((w) => w.replace(/^#/, '') === want);
+}
+
+/** True when the visitor typed this whole email address as one word, not inside a longer address. */
+export function emailWasTyped(email: string, userText: string): boolean {
+	const want = email.trim().toLowerCase();
+	return typedWords(userText).some((w) => w === want || w.replace(/^mailto:/, '') === want);
 }
 
 /** The fields the assistant may repeat. Text is cut short; anything else the service sends is dropped. */
@@ -161,7 +187,7 @@ export async function lookupGuestOrder(deps: OrderDeps, req: OrderRequest): Prom
 	if (!emailOk(email)) {
 		return say({ found: false, message: 'That email address cannot be used. Ask the visitor for the email used on the order and wait until they give it.' });
 	}
-	if (!emailWasGiven(email, req.userText)) {
+	if (!emailWasTyped(email, req.userText)) {
 		return say({ found: false, message: "That email does not appear in the visitor's own words. Ask them to type it, and wait. Do not invent an email." });
 	}
 	if (!(await deps.limits.allow(`orders_${req.visitor}`, ORDER_LIMIT, ORDER_WINDOW))) {

@@ -8,7 +8,7 @@ import { ChatBrain } from '../src/core/brain.ts';
 import type { Knowledge } from '../src/core/knowledge.ts';
 import type { HttpResponse } from '../src/http.ts';
 import { leadSignature } from '../src/leads.ts';
-import { ORDER_NOT_FOUND, lookupGuestOrder, numberWasGiven, orderNumber, type OrderDeps } from '../src/orders.ts';
+import { ORDER_NOT_FOUND, emailWasTyped, lookupGuestOrder, numberWasGiven, orderNumber, type OrderDeps } from '../src/orders.ts';
 import { sitesFromEnv, type SiteConfig } from '../src/sites.ts';
 import { SITE, testApp } from './helpers.ts';
 
@@ -56,6 +56,14 @@ test('the order number must be in the visitor\'s own words, not inside a longer 
 	assert.equal(numberWasGiven('1001#', 'it is 1001#, thanks'), true);
 	assert.equal(numberWasGiven('1001', 'my order is 10010'), false);
 	assert.equal(numberWasGiven('1001', 'I have no number'), false);
+	assert.equal(numberWasGiven('ACME-1001', 'order (ACME-1001).'), true);
+	assert.equal(numberWasGiven('1001', 'my order is ACME-1001'), false);
+	assert.equal(numberWasGiven('1001', 'my order is 1001#'), false);
+	assert.equal(numberWasGiven('#1001', 'order 1001'), true);
+	assert.equal(emailWasTyped('ada@example.com', 'I am Ada@Example.com.'), true);
+	assert.equal(emailWasTyped('ada@example.com', 'email: <ada@example.com>'), true);
+	assert.equal(emailWasTyped('a@example.com', 'my email is ada@example.com'), false);
+	assert.equal(emailWasTyped('ada@example.co', 'my email is ada@example.com'), false);
 });
 
 function deps(post: OrderDeps['post'], allow = true): OrderDeps {

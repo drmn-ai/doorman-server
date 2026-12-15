@@ -183,7 +183,7 @@ The server never calls a shop platform itself. It POSTs `{"site_id", "order_numb
 }
 ```
 
-The order number and the email must both appear in the visitor's own messages. The number may use any visible ASCII character except `"` and `\`, up to 32 characters (a leading `#` is dropped), so store prefixes and suffixes such as `ACME-1001` or `1001#` work. Each visitor gets 8 lookups per 10 minutes. Any service that follows this contract works, whatever the shop platform.
+The order number and the email must both appear, whole, in the visitor's own messages: `1001` is refused when the visitor typed `ACME-1001`, and `a@example.com` is refused when they typed `ada@example.com`. The number may use any visible ASCII character except `"` and `\`, up to 32 characters (a leading `#` is dropped), so store prefixes and suffixes such as `ACME-1001` or `1001#` work. Each visitor gets 8 lookups per 10 minutes. Any service that follows this contract works, whatever the shop platform.
 
 The order summary goes to the site's AI provider along with the rest of the chat, so the assistant can phrase the answer. Keep the service's answer to the fields above.
 
