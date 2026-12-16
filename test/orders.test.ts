@@ -30,9 +30,11 @@ const base = { id: 'acme', domain: 'agent.acme.com', website: 'https://www.acme.
 test('orders is off by default and needs an https url and a secret variable name', () => {
 	const [plain] = sitesFromEnv(JSON.stringify([base]), false, {});
 	assert.deepEqual(plain.orders, { url: '', secret_env: '' });
-	const [on] = sitesFromEnv(JSON.stringify([{ ...base, orders: { url: 'https://orders.acme.com/api/orders', secret_env: 'ACME_ORDERS_SECRET' } }]), false, {});
+	const [on] = sitesFromEnv(JSON.stringify([{ ...base, leads: { enabled: false }, orders: { url: 'https://orders.acme.com/api/orders', secret_env: 'ACME_ORDERS_SECRET' } }]), false, {});
 	assert.deepEqual(on.orders, { url: 'https://orders.acme.com/api/orders', secret_env: 'ACME_ORDERS_SECRET' });
-	assert.throws(() => sitesFromEnv(JSON.stringify([{ ...base, orders: { url: 'https://orders.acme.com/api/orders' } }]), false, {}), /orders\.secret_env is required/);
+	assert.throws(() => sitesFromEnv(JSON.stringify([{ ...base, orders: { url: 'https://orders.acme.com/api/orders', secret_env: 'ACME_ORDERS_SECRET' } }]), false, {}), /lead capture and order lookup cannot be on together/);
+	assert.throws(() => sitesFromEnv(JSON.stringify([{ ...base, leads: { enabled: true }, orders: { url: 'https://orders.acme.com/api/orders', secret_env: 'ACME_ORDERS_SECRET' } }]), false, {}), /cannot be on together/);
+	assert.throws(() => sitesFromEnv(JSON.stringify([{ ...base, leads: { enabled: false }, orders: { url: 'https://orders.acme.com/api/orders' } }]), false, {}), /orders\.secret_env is required/);
 	assert.throws(() => sitesFromEnv(JSON.stringify([{ ...base, orders: { url: 'http://orders.acme.com/', secret_env: 'X' } }]), false, {}), /orders\.url/);
 	assert.throws(() => sitesFromEnv(JSON.stringify([{ ...base, orders: { url: 'https://orders.acme.com/', secret_env: 'not-a-name' } }]), false, {}), /orders\.secret_env must be/);
 	assert.throws(() => sitesFromEnv(JSON.stringify([{ ...base, orders: 'yes' }]), false, {}), /orders must be an object/);
@@ -59,11 +61,16 @@ test('the order number must be in the visitor\'s own words, not inside a longer 
 	assert.equal(numberWasGiven('ACME-1001', 'order (ACME-1001).'), true);
 	assert.equal(numberWasGiven('1001', 'my order is ACME-1001'), false);
 	assert.equal(numberWasGiven('1001', 'my order is 1001#'), false);
-	assert.equal(numberWasGiven('#1001', 'order 1001'), true);
+	assert.equal(numberWasGiven('#1001', 'order ##1001'), true);
+	assert.equal(numberWasGiven('#1001', 'order #1001'), false);
+	assert.equal(numberWasGiven('1001', 'order #1001'), true);
 	assert.equal(emailWasTyped('ada@example.com', 'I am Ada@Example.com.'), true);
 	assert.equal(emailWasTyped('ada@example.com', 'email: <ada@example.com>'), true);
 	assert.equal(emailWasTyped('a@example.com', 'my email is ada@example.com'), false);
 	assert.equal(emailWasTyped('ada@example.co', 'my email is ada@example.com'), false);
+	assert.equal(emailWasTyped('ada@example.com', 'my email is {ada@example.com'), false);
+	assert.equal(emailWasTyped('{ada@example.com', 'my email is {ada@example.com.'), true);
+	assert.equal(emailWasTyped('ada@example.com', '(ada@example.com),'), true);
 });
 
 function deps(post: OrderDeps['post'], allow = true): OrderDeps {
@@ -171,4 +178,48 @@ test('website chat offers lookup_guest_order and answers from the order service'
 	assert.equal(payload.reply, 'Order #1001 is Paid, shipped.');
 	assert.equal(JSON.stringify(payload).includes(SECRET), false);
 	assert.equal(calls.filter((c) => c.url === SERVICE).length, 1);
+});
+
+for (const [label, tail, calls] of [['a word cut off at the 2,000-character limit does not count as typed', ' ada@example.company.org', 0], ['a word that ends right at the 2,000-character limit still counts', ' ada@example.com and more', 1]] as const) {
+	test(label, async () => {
+		const site: SiteConfig = { ...SITE, orders: { url: SERVICE, secret_env: 'ACME_ORDERS_SECRET' } };
+		const urls: string[] = [];
+		const post = async (url: string, _headers: Record<string, string>, json: unknown): Promise<HttpResponse> => {
+			urls.push(url);
+			if (url === SERVICE) {
+				return { status: 200, headers: new Headers(), body: JSON.stringify({ found: true, order: ORDER }) };
+			}
+			const body = json as { messages?: { role: string; content?: string }[] };
+			if (!body.messages?.some((m) => m.role === 'tool')) {
+				return {
+					status: 200,
+					headers: new Headers(),
+					body: JSON.stringify({ choices: [{ message: { content: null, tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'lookup_guest_order', arguments: '{"order_number":"1001","email":"ada@example.com"}' } }] } }] }),
+				};
+			}
+			return { status: 200, headers: new Headers(), body: JSON.stringify({ choices: [{ message: { content: 'Done.' } }] }) };
+		};
+		const { app } = await testApp({ sites: [site], env: { ACME_ORDERS_SECRET: SECRET }, post });
+		const head = 'Order 1001, email ';
+		const content = head + 'x'.repeat(2000 - head.length - ' ada@example.com'.length) + tail;
+		assert.equal(content.slice(0, 2000).endsWith(' ada@example.com'), true);
+		const res = await app.fetch(new Request('https://agent.example.test/v1/chat', {
+			method: 'POST',
+			headers: { Host: 'agent.example.test', Origin: 'https://www.example.test', 'Content-Type': 'application/json' },
+			body: JSON.stringify({ messages: [{ role: 'user', content }] }),
+		}));
+		assert.equal(res.status, 200);
+		assert.equal(urls.filter((u) => u === SERVICE).length, calls);
+	});
+}
+
+test('the typed-word checks take linear time on long runs of punctuation', () => {
+	const text = 'Order 1001 ' + '.'.repeat(1900) + 'x ' + ')'.repeat(1900) + 'x ada@example.com';
+	const start = performance.now();
+	assert.equal(emailWasTyped('ada@example.com', text), true);
+	assert.equal(numberWasGiven('1001', text), true);
+	assert.equal(emailWasTyped('bob@example.com', text), false);
+	assert.ok(performance.now() - start < 100);
+	assert.equal(emailWasTyped('ada@example.com', '<ada@example.com>).'), true);
+	assert.equal(emailWasTyped('ada@example.com', 'mailto:ada@example.com,'), true);
 });

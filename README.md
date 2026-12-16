@@ -123,7 +123,7 @@ Audio is 16-bit PCM at 24 kHz, which is what the widget records and plays. The a
 
 ## Lead capture
 
-Lead capture is on unless a site sets `"leads": { "enabled": false }`. Chat and both voice providers (xAI and Deepgram) share the instruction: if the site's pages don't answer, or the visitor wants pricing, a demo, a custom request, a booking, a callback, or other help a person should handle, the assistant asks for an email, then calls `capture_lead`. It does not invent an email. In chat, the server also refuses an address that never appears in the visitor's own messages.
+Lead capture is on unless a site sets `"leads": { "enabled": false }`, which a site with order lookup must do. Chat and both voice providers (xAI and Deepgram) share the instruction: if the site's pages don't answer, or the visitor wants pricing, a demo, a custom request, a booking, a callback, or other help a person should handle, the assistant asks for an email, then calls `capture_lead`. It does not invent an email. In chat, the server also refuses an address that never appears in the visitor's own messages.
 
 Each lead is stored for that site: email, optional name and phone, a short summary, the page URL when it is one of the site's `origins` (query and fragment dropped), the channel (`chat` or `voice`), and the time. The daily tidy does not delete leads.
 
@@ -164,9 +164,9 @@ Output looks like `example: 12 pages read`. A page that leaves the sitemap is de
 
 ## Order lookup
 
-Off unless a site sets `orders`. When it is on, website chat can look up one order for a visitor who gives the order number and the email used on the order. Voice and personal agents don't get the tool.
+Off unless a site sets `orders`. When it is on, website chat can look up one order for a visitor who gives the order number and the email used on the order. Voice and personal agents don't get the tool. A site with order lookup must turn lead capture off with `"leads": { "enabled": false }`, or the server does not start, so an email typed to find an order is never also taken as a request to be contacted.
 
-The server never calls a shop platform itself. It POSTs `{"site_id", "order_number", "email"}` to the site's order service at `orders.url`, signed like a lead webhook: `X-Doorman-Timestamp` and `X-Doorman-Signature: sha256=<hex>`, the HMAC-SHA256 of `timestamp + "." + raw JSON body`, keyed with the secret in the environment variable `orders.secret_env`. The secret is required. The service answers `{"found": true, "order": {...}}` only when the number and the email match, and `{"found": false}` otherwise. The fields the assistant may repeat are `order_number`, `status`, `date`, `items`, `total` and `shipping`, each a string, and `tracking`, a list of strings; anything else, and any field of another type, is dropped. A miss and a wrong email read the same to the visitor. A full answer looks like this:
+The server never calls a shop platform itself. It POSTs `{"site_id", "order_number", "email"}` to the site's order service at `orders.url`, signed like a lead webhook: `X-Doorman-Timestamp` and `X-Doorman-Signature: sha256=<hex>`, the HMAC-SHA256 of `timestamp + "." + raw JSON body`, keyed with the secret in the environment variable `orders.secret_env`. The secret is required. `order_number` is always a non-empty string, sent the way the visitor typed it with one leading `#` taken off (so `#1001` arrives as `1001` and `##1001` as `#1001`), and the server only sends a number and an email that the visitor typed in the chat. Match order names case-insensitively, and treat `1001` and `#1001` as the same order. The service answers `{"found": true, "order": {...}}` only when the number and the email match, and `{"found": false}` otherwise. The fields the assistant may repeat are `order_number`, `status`, `date`, `items`, `total` and `shipping`, each a string, and `tracking`, a list of strings; anything else, and any field of another type, is dropped. A miss and a wrong email read the same to the visitor. A full answer looks like this:
 
 ```json
 {
@@ -193,6 +193,7 @@ The order summary goes to the site's AI provider along with the rest of the chat
   "domain": "agent.acme.com",
   "website": "https://www.acme.com/",
   "name": "Acme",
+  "leads": { "enabled": false },
   "orders": { "url": "https://orders.acme.com/api/orders", "secret_env": "ACME_ORDERS_SECRET" }
 }
 ```

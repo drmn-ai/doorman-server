@@ -290,11 +290,20 @@ export function createApp(deps: AppDeps): Hono {
 		}
 		const list = input !== null && typeof input === 'object' && Array.isArray((input as { messages?: unknown }).messages) ? (input as { messages: unknown[] }).messages : [];
 		const messages: ChatMessage[] = [];
+		// What the visitor typed, for the lead and order checks. When the 2,000-character cut falls
+		// inside a word, that word is dropped here, so a number or email cut in two can't pass as typed.
+		// A word that ends right at the cut is whole and stays.
+		const typed: string[] = [];
 		for (const m of list.slice(-12)) {
 			const role = m !== null && typeof m === 'object' ? (m as { role?: unknown }).role : null;
 			const content = m !== null && typeof m === 'object' && typeof (m as { content?: unknown }).content === 'string' ? ((m as { content: string }).content).trim() : '';
 			if ((role === 'user' || role === 'assistant') && content !== '') {
-				messages.push({ role, content: [...content].slice(0, 2000).join('') });
+				const chars = [...content];
+				const kept = chars.slice(0, 2000).join('');
+				messages.push({ role, content: kept });
+				if (role === 'user') {
+					typed.push(chars.length > 2000 && /\S/.test(chars[2000]) ? kept.slice(0, lastSpace(kept) + 1) : kept);
+				}
 			}
 		}
 		if (!messages.length || messages[messages.length - 1].role !== 'user') {
@@ -302,7 +311,7 @@ export function createApp(deps: AppDeps): Hono {
 		}
 		const page = input !== null && typeof input === 'object' && typeof (input as { page?: unknown }).page === 'string' ? (input as { page: string }).page : '';
 		const sessionId = input !== null && typeof input === 'object' && typeof (input as { conversation?: unknown }).conversation === 'string' ? (input as { conversation: string }).conversation : '';
-		const userText = messages.filter((m) => m.role === 'user').map((m) => m.content).join('\n');
+		const userText = typed.join('\n');
 		const captured: { note: { delivered: boolean; message: string } | null } = { note: null };
 		const tools: ChatTool[] = s.config.leads.enabled ? [{
 			...CAPTURE_LEAD_TOOL,
@@ -569,4 +578,14 @@ export function createApp(deps: AppDeps): Hono {
 	app.notFound((c) => c.text('Not found.', 404, { 'Cache-Control': 'no-store' }));
 
 	return app;
+}
+
+/** Index of the last whitespace character in `text`, or -1. */
+function lastSpace(text: string): number {
+	for (let i = text.length - 1; i >= 0; i--) {
+		if (/\s/.test(text[i])) {
+			return i;
+		}
+	}
+	return -1;
 }
