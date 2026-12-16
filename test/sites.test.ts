@@ -125,3 +125,11 @@ test('website, origins and ai.base_url need https unless a local run allows http
 	assert.equal(insecureUrl('http://127.0.0.1:9999/v1', true), null);
 	assert.match(insecureUrl('not a url', true) ?? '', /full address/);
 });
+
+test('main_domain is optional, lowercased, a bare host, and not the agent host', () => {
+	const base = { id: 'acme', domain: 'agent.acme.com', website: 'https://www.acme.com/', name: 'Acme' };
+	assert.equal(sitesFromEnv(JSON.stringify(base))[0].main_domain, '');
+	assert.equal(sitesFromEnv(JSON.stringify({ ...base, main_domain: 'WWW.Acme.com' }))[0].main_domain, 'www.acme.com');
+	assert.throws(() => sitesFromEnv(JSON.stringify({ ...base, main_domain: 'https://www.acme.com/' })), /site "acme": main_domain must be a host name/);
+	assert.throws(() => sitesFromEnv(JSON.stringify({ ...base, main_domain: 'agent.acme.com' })), /site "acme": main_domain must differ from domain/);
+});

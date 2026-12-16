@@ -93,6 +93,9 @@ async function check(given: string | undefined): Promise<number> {
 		const features = [s.chat && 'chat', s.voice && 'voice', s.agents && 'personal agents'].filter(Boolean).join(', ') || 'nothing (chat, voice and agents are all off)';
 		console.log(`  ${bold(s.name)} ${dim(`(id ${s.id})`)}`);
 		console.log(`    answers on    https://${s.domain}`);
+		if (s.main_domain !== '') {
+			console.log(`    main host     https://${s.main_domain} ${dim('(publishes its own poppy.json for this endpoint)')}`);
+		}
 		console.log(`    reads pages   ${s.website}`);
 		console.log(`    widget on     ${s.origins.join(', ')}`);
 		console.log(`    offers        ${features}`);

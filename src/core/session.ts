@@ -54,19 +54,21 @@ export class SessionVerifier {
 	private cache: Cache;
 	private agents: AgentDirectory;
 	private site: string;
-	private identifier: string;
+	private identifiers: string[];
 	private options: VerifierOptions;
 
 	/**
 	 * @param site       The site's id, which keeps its Sessions, replays, and conversations apart from other sites'.
-	 * @param identifier `https://{organization.domain}`, lowercase host, no trailing slash.
+	 * @param identifier `https://{organization.domain}`, lowercase host, no trailing slash. A list when
+	 *                   the site's own host also publishes a poppy.json for this endpoint: each one
+	 *                   is an accepted audience, the first one is named in errors.
 	 */
-	constructor(db: Db, cache: Cache, agents: AgentDirectory, site: string, identifier: string, options: VerifierOptions = {}) {
+	constructor(db: Db, cache: Cache, agents: AgentDirectory, site: string, identifier: string | string[], options: VerifierOptions = {}) {
 		this.db = db;
 		this.cache = cache;
 		this.agents = agents;
 		this.site = site;
-		this.identifier = identifier;
+		this.identifiers = Array.isArray(identifier) ? identifier : [identifier];
 		this.options = options;
 	}
 
@@ -125,8 +127,8 @@ export class SessionVerifier {
 		}
 
 		// 3. Claims.
-		if (p.aud !== this.identifier) {
-			throw PapError.invalidSession(`aud must be ${this.identifier}.`);
+		if (!this.identifiers.includes(p.aud as string)) {
+			throw PapError.invalidSession(`aud must be ${this.identifiers.join(' or ')}.`);
 		}
 		if (p.htm !== method.toUpperCase() || normalizeUrl(p.htu as string) !== normalizeUrl(url)) {
 			throw PapError.invalidSession('htm and htu must match the request.');

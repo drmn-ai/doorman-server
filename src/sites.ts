@@ -18,6 +18,13 @@ export interface SiteConfig {
 	id: string;
 	/** The host this service answers on for the site, and the poppy.json `organization.domain`. */
 	domain: string;
+	/**
+	 * The site's own host, when the site publishes its own `/.well-known/poppy.json` that names this
+	 * service's endpoint. Personal Agents that found the doorman there sign their Session JWTs for
+	 * `https://{main_domain}`, so that audience is accepted next to `https://{domain}`. Empty when
+	 * the site has no file of its own (on Wix, for example).
+	 */
+	main_domain: string;
 	/** The site people visit, whose pages the assistant answers from. */
 	website: string;
 	/** Pages that may load the widget and call its endpoints. */
@@ -76,6 +83,7 @@ export interface SiteConfig {
 const EXAMPLE: SiteConfig = {
 	id: 'example',
 	domain: 'agent.example.com',
+	main_domain: '',
 	website: 'https://www.example.com/',
 	origins: ['https://www.example.com', 'https://example.com'],
 	name: 'Example',
@@ -248,6 +256,13 @@ function siteFromInput(item: unknown, index: number, allowHttp: boolean, env: No
 	if (!/^[a-z0-9.-]+(:\d+)?$/.test(domain) || !domain.includes('.')) {
 		fail('domain', 'must be a host name such as agent.example.com, with no scheme or path');
 	}
+	const mainDomain = str('main_domain', input.main_domain, '').toLowerCase();
+	if (mainDomain !== '' && (!/^[a-z0-9.-]+(:\d+)?$/.test(mainDomain) || !mainDomain.includes('.'))) {
+		fail('main_domain', 'must be a host name such as www.example.com, with no scheme or path');
+	}
+	if (mainDomain === domain) {
+		fail('main_domain', 'must differ from domain; leave it out when the agent host is the only host');
+	}
 	const website = str('website', input.website);
 	let site: URL;
 	try {
@@ -318,6 +333,7 @@ function siteFromInput(item: unknown, index: number, allowHttp: boolean, env: No
 	return {
 		id,
 		domain,
+		main_domain: mainDomain,
 		website,
 		origins,
 		name,

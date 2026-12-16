@@ -108,6 +108,19 @@ function json(c: Context, status: number, body: unknown, headers: Record<string,
 	});
 }
 
+/**
+ * The audiences a site's Session JWTs may name. Its own agent host always, plus the site's main host
+ * when that host publishes a poppy.json for this endpoint (PAP 1.0: with no issuer, a Company's
+ * identifier is `https://{organization.domain}` of the document the agent read).
+ */
+function audiences(config: SiteConfig): string[] {
+	const list = [`https://${config.domain}`];
+	if (config.main_domain !== '' && config.main_domain !== config.domain) {
+		list.push(`https://${config.main_domain}`);
+	}
+	return list;
+}
+
 export function createApp(deps: AppDeps): Hono {
 	const env = deps.env ?? process.env;
 	const agents = new AgentDirectory(deps.cache, deps.get);
@@ -149,7 +162,7 @@ export function createApp(deps: AppDeps): Hono {
 			budgeted,
 			limits,
 			apiKey,
-			verifier: new SessionVerifier(deps.db, deps.cache, agents, config.id, `https://${config.domain}`, { rate: config.limits.agent_rate }),
+			verifier: new SessionVerifier(deps.db, deps.cache, agents, config.id, audiences(config), { rate: config.limits.agent_rate }),
 			conversations: new Conversations(deps.db, budgeted, deps.defer, {
 				max_wait: 25,
 				no_person: config.text.no_person,

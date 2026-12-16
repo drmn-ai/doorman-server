@@ -76,6 +76,7 @@ Set `DOORMAN_SITES` to a JSON array with one object per site. The fields are `Si
 
 - `id` keeps the site's rows apart: `a-z`, `0-9` and `-` only. Keep it the same once the site is live, or its conversations and pages stay under the old id.
 - `domain` is the agent host, with no scheme or path.
+- `main_domain` is optional: the site's own host, when the site publishes its own `/.well-known/poppy.json` that points at this server (see [poppy.json](#poppyjson)). Leave it out on Wix and other hosts that serve their own file.
 - `website` is the origin the crawler reads, with a trailing slash. It must use `https://`, like `origins` and `ai.base_url`; `http://` is accepted only with `DOORMAN_ALLOW_PRIVATE=1`, for a local run.
 - `origins` are the exact `Origin` values allowed to call `/v1/*` (scheme and host, no path, no trailing slash). The default is the origin of `website` alone.
 - Brand voice: `instructions`, `assistant_name`, `description`, `text.title`, `text.greeting`. Leave `instructions` out for the default voice: a short, friendly assistant that answers only from the pages it was given.
@@ -299,7 +300,7 @@ Personal agents talk to this host with [poppy-client](https://github.com/drmn-ai
 }
 ```
 
-On the main site, publish a document at `/.well-known/poppy.json` only when you control that path. `organization.domain` there is the host that serves the file. `endpoint` still points at the agent host. If the site host already serves that path, leave the existing file. Do not add a cross-host redirect. Since 16 October 2026 a cross-host redirect of this document describes the target host, not the site the visitor typed.
+On the main site, publish a document at `/.well-known/poppy.json` only when you control that path. `organization.domain` there is the host that serves the file. `endpoint` still points at the agent host. Set `main_domain` on the site to that host (for example `"main_domain": "www.example.com"`). A personal agent that read the main site's file signs its requests for `https://www.example.com`, as PAP 1.0 asks when a company has no issuer, and the server accepts that audience only for hosts named in `domain` or `main_domain`. Without `main_domain`, those requests get `invalid_session` (`aud must be https://agent.example.com`). If the site host already serves that path, leave the existing file. Do not add a cross-host redirect. Since 16 October 2026 a cross-host redirect of this document describes the target host, not the site the visitor typed.
 
 Personal Agent routes on the agent host:
 
