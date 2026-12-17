@@ -108,3 +108,25 @@ test('a Session is refused for another audience, and each jti is accepted once',
 	const replay = await app.fetch(new Request(url, { method: 'POST', body, headers: { Host: 'agent.example.test', 'Poppy-Version': '1.0', 'Poppy-Session': session } }));
 	assert.equal(replay.status, 400);
 });
+
+test("a site's main host may publish its own poppy.json: Sessions for that host are accepted too", async () => {
+	const { SITE } = await import('./helpers.ts');
+	const site = { ...SITE, main_domain: 'www.example.test' };
+	const { app, agent } = await testApp({ sites: [site] });
+	const url = 'https://agent.example.test/v1/conversations';
+	const send = (audience: string, id: string) => app.fetch(new Request(url, {
+		method: 'POST',
+		body: JSON.stringify({ id, message: text('Hi') }),
+		headers: { Host: 'agent.example.test', 'Poppy-Version': '1.0', 'Poppy-Session': agent.session(audience, 'POST', url) },
+	}));
+	assert.equal((await send('https://www.example.test', 'req-main')).status, 201);
+	assert.equal((await send('https://agent.example.test', 'req-agent')).status, 201);
+	const other = await send('https://example.test', 'req-other');
+	assert.equal(other.status, 400);
+	const refused = (await other.json()) as any;
+	assert.equal(refused.error, 'invalid_session');
+	assert.equal(refused.error_description, 'aud must be https://agent.example.test or https://www.example.test.');
+	// The agent host's own document still names the agent host, as PAP requires of the host that serves it.
+	const doc = await (await app.fetch(new Request('https://agent.example.test/.well-known/poppy.json', { headers: { Host: 'agent.example.test' } }))).json() as Record<string, any>;
+	assert.equal(doc.organization.domain, 'agent.example.test');
+});
