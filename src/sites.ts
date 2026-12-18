@@ -36,6 +36,10 @@ export interface SiteConfig {
 	assistant_name: string;
 	/** The site owner's own instructions for the assistant. Empty until the owner writes them. */
 	instructions: string;
+	/** The owner's own facts about the business. The assistant reads them before the pages and prefers them. */
+	about: string;
+	/** Pages the assistant must not read: paths such as /home-classic/ or addresses on the site. */
+	skip_pages: string[];
 	chat: boolean;
 	voice: boolean;
 	/** Who speaks on a voice call. Chat stays on `ai`. xAI unless this is deepgram. */
@@ -90,6 +94,8 @@ const EXAMPLE: SiteConfig = {
 	description: 'Questions about Example. It gives information only and cannot book, sign up, or change anything.',
 	assistant_name: '',
 	instructions: '',
+	about: '',
+	skip_pages: [],
 	chat: true,
 	voice: true,
 	voice_provider: 'xai',
@@ -246,6 +252,8 @@ function siteFromInput(item: unknown, index: number, allowHttp: boolean, env: No
 		value === undefined ? fallback : typeof value === 'boolean' ? value : fail(field, 'must be true or false');
 	const count = (field: string, value: unknown, fallback: number): number =>
 		value === undefined ? fallback : Number.isInteger(value) && (value as number) > 0 ? (value as number) : fail(field, 'must be a whole number above 0');
+	const texts = (field: string, value: unknown): string[] =>
+		value === undefined ? [] : Array.isArray(value) && value.every((v) => typeof v === 'string') ? (value as string[]) : fail(field, 'must be a list of text');
 	const group = (field: string, value: unknown): Json => (value === undefined ? {} : isObject(value) ? value : fail(field, 'must be an object'));
 
 	const id = str('id', input.id);
@@ -341,6 +349,8 @@ function siteFromInput(item: unknown, index: number, allowHttp: boolean, env: No
 		...(logo !== undefined ? { logo_uri: logo } : {}),
 		assistant_name: str('assistant_name', input.assistant_name, ''),
 		instructions: str('instructions', input.instructions, ''),
+		about: str('about', input.about, ''),
+		skip_pages: texts('skip_pages', input.skip_pages),
 		chat: bool('chat', input.chat, true),
 		voice,
 		voice_provider,

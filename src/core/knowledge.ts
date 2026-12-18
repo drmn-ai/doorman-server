@@ -24,6 +24,86 @@ const STOPWORDS = new Set(['the', 'and', 'for', 'are', 'with', 'you', 'your', 't
 const MAX_PAGES = 150;
 const MAX_TEXT = 30000;
 
+/** What the site owner tells the assistant about the business and which pages to leave out. */
+export interface KnowledgeRules {
+	/** The owner's own facts about the business. Read first, and preferred over the pages. */
+	about: string;
+	/** Pages to leave out: a path such as /home-classic/ or a full address on the site. */
+	skip_pages: string[];
+}
+
+export const NO_RULES: KnowledgeRules = { about: '', skip_pages: [] };
+
+const MAX_ABOUT = 8000;
+const MAX_SKIP = 300;
+const PLACEHOLDER = /\blorem\s+ipsum\b|\bdolor\s+sit\s+amet\b/i;
+/** A page with less of its own text than this, once demo sentences are gone, counts as a demo page. */
+const MIN_REAL_TEXT = 200;
+
+/** The text with every sentence or line of demo copy taken out and the spaces collapsed. */
+export function withoutPlaceholder(text: string): string {
+	return text
+		.split(/(?<=[.!?])\s+|\r?\n/u)
+		.filter((part) => !PLACEHOLDER.test(part))
+		.join(' ')
+		.replace(/\s+/gu, ' ')
+		.trim();
+}
+
+/** True when a page is mostly theme demo copy. A real page that keeps one demo section is not. */
+export function isPlaceholder(text: string): boolean {
+	return PLACEHOLDER.test(text) && [...withoutPlaceholder(text)].length < MIN_REAL_TEXT;
+}
+
+/** The path of an address or bare path: lower case, decoded, a slash at each end. Empty for the home page. */
+export function pagePath(address: string): string {
+	let path = address.trim();
+	if (/^[a-z][a-z0-9+.-]*:\/\//i.test(path)) {
+		try {
+			path = new URL(path).pathname;
+		} catch {
+			return '';
+		}
+	} else {
+		path = path.replace(/[?#][\s\S]*$/, '');
+	}
+	try {
+		path = decodeURIComponent(path);
+	} catch {
+		// Keep it as written.
+	}
+	path = path.toLowerCase().replace(/^[/ \t]+|[/ \t]+$/g, '');
+	return path === '' ? '' : `/${path}/`;
+}
+
+/** The paths to skip. Blank and # lines are ignored, and the home page can't be skipped. */
+export function skipPaths(entries: string[]): Set<string> {
+	const paths = new Set<string>();
+	for (const entry of entries.slice(0, MAX_SKIP)) {
+		const line = entry.trim();
+		const path = line === '' || line.startsWith('#') ? '' : pagePath(line);
+		if (path !== '') {
+			paths.add(path);
+		}
+	}
+	return paths;
+}
+
+/** The owner's facts as a block of the site information, or empty when there are none. */
+export function aboutBlock(about: string): string {
+	const text = about.trim();
+	return text === '' ? '' : `About the business, written by the site owner (most current; prefer it over the pages):\n${[...text].slice(0, MAX_ABOUT).join('')}`;
+}
+
+/** Keeps the lines of a page and takes out the demo sentences inside them. */
+function cleanBody(body: string): string {
+	return body
+		.split('\n')
+		.map((line) => (PLACEHOLDER.test(line) ? withoutPlaceholder(line) : line))
+		.filter((line) => line !== '')
+		.join('\n');
+}
+
 interface PageRow {
 	url: string;
 	title: string;
@@ -69,8 +149,10 @@ export class SiteKnowledge implements Knowledge {
 	private site: string;
 	private name: string;
 	private website: string;
+	private rules: KnowledgeRules;
 
-	constructor(db: Db, site: string, name: string, website: string) {
+	constructor(db: Db, site: string, name: string, website: string, rules: KnowledgeRules = NO_RULES) {
+		this.rules = rules;
 		this.db = db;
 		this.site = site;
 		this.name = name;
@@ -82,13 +164,16 @@ export class SiteKnowledge implements Knowledge {
 	}
 
 	private async pages(): Promise<PageRow[]> {
-		return (await this.db.all('SELECT url, title, description, body, lang FROM pages WHERE site = ? ORDER BY url', [this.site])) as unknown as PageRow[];
+		const rows = (await this.db.all('SELECT url, title, description, body, lang FROM pages WHERE site = ? ORDER BY url', [this.site])) as unknown as PageRow[];
+		const skip = skipPaths(this.rules.skip_pages);
+		return rows.filter((page) => !skip.has(pagePath(page.url)) && !isPlaceholder(page.body));
 	}
 
 	async overview(): Promise<string> {
 		const pages = await this.pages();
 		const home = pages.find((p) => p.url.replace(/\/$/, '') === this.website.replace(/\/$/, '')) ?? pages[0];
-		const lines = [`Name: ${this.name}`, `Address: ${this.website}`];
+		const facts = aboutBlock(this.rules.about);
+		const lines = [...(facts ? [facts] : []), `Name: ${this.name}`, `Address: ${this.website}`];
 		if (home?.description) {
 			lines.push(`Tagline: ${home.description}`);
 		}
@@ -221,8 +306,9 @@ export async function sitemapUrls(website: string, get: typeof safeGet = safeGet
 }
 
 /** Reads the site's pages into the database. Pages that are gone from the sitemap are dropped. */
-export async function crawl(db: Db, site: string, website: string, get: typeof safeGet = safeGet): Promise<{ pages: number; failed: string[] }> {
-	const urls = await sitemapUrls(website, get);
+export async function crawl(db: Db, site: string, website: string, get: typeof safeGet = safeGet, rules: KnowledgeRules = NO_RULES): Promise<{ pages: number; failed: string[] }> {
+	const skip = skipPaths(rules.skip_pages);
+	const urls = (await sitemapUrls(website, get)).filter((url) => !skip.has(pagePath(url)));
 	const failed: string[] = [];
 	const kept: string[] = [];
 	const queue = [...urls];
@@ -234,6 +320,10 @@ export async function crawl(db: Db, site: string, website: string, get: typeof s
 				continue;
 			}
 			const page = readPage(response.body);
+			if (isPlaceholder(page.body)) {
+				continue; // A demo page: leave it out, and drop it if it was read before.
+			}
+			page.body = cleanBody(page.body);
 			await db.run(
 				`INSERT INTO pages (site, url, title, description, body, lang, fetched_at) VALUES (?, ?, ?, ?, ?, ?, ?)
 				 ON CONFLICT (site, url) DO UPDATE SET title = EXCLUDED.title, description = EXCLUDED.description,
