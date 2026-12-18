@@ -141,7 +141,7 @@ export function createApp(deps: AppDeps): Hono {
 			return cached;
 		}
 		const apiKey = env[config.ai.api_key_env] ?? '';
-		const knowledge = new SiteKnowledge(deps.db, config.id, config.name, config.website);
+		const knowledge = new SiteKnowledge(deps.db, config.id, config.name, config.website, { about: config.about, skip_pages: config.skip_pages });
 		const brain = new ChatBrain(knowledge, {
 			base_url: config.ai.base_url,
 			api_key: apiKey,
@@ -186,7 +186,7 @@ export function createApp(deps: AppDeps): Hono {
 		// A new site has no pages yet: read them in the background, at most every 10 minutes, rather than wait for the daily run.
 		if (!(await s.knowledge.hasPages()) && (await deps.cache.incr(`crawl_${s.config.id}`, 600)) === 1) {
 			deps.defer(async () => {
-				await crawl(deps.db, s.config.id, s.config.website, deps.get);
+				await crawl(deps.db, s.config.id, s.config.website, deps.get, { about: s.config.about, skip_pages: s.config.skip_pages });
 			});
 		}
 		return next();

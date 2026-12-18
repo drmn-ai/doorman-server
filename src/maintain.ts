@@ -12,7 +12,7 @@ export async function maintain(db: Db, sites: SiteConfig[], get: typeof safeGet 
 	const report: Record<string, unknown> = {};
 	for (const site of sites) {
 		try {
-			report[site.id] = await crawl(db, site.id, site.website, get);
+			report[site.id] = await crawl(db, site.id, site.website, get, { about: site.about, skip_pages: site.skip_pages });
 		} catch (e) {
 			report[site.id] = { error: String(e) };
 		}

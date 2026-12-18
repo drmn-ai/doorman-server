@@ -126,6 +126,16 @@ test('website, origins and ai.base_url need https unless a local run allows http
 	assert.match(insecureUrl('not a url', true) ?? '', /full address/);
 });
 
+test('about and skip_pages are optional text and a list of text', () => {
+	const [plain] = sitesFromEnv(JSON.stringify([MINIMAL]));
+	assert.equal(plain.about, '');
+	assert.deepEqual(plain.skip_pages, []);
+	const [site] = sitesFromEnv(JSON.stringify([{ ...MINIMAL, about: 'Open daily.', skip_pages: ['/old/'] }]));
+	assert.equal(site.about, 'Open daily.');
+	assert.deepEqual(site.skip_pages, ['/old/']);
+	assert.throws(() => sitesFromEnv(JSON.stringify([{ ...MINIMAL, skip_pages: '/old/' }])), /skip_pages must be a list of text/);
+});
+
 test('main_domain is optional, lowercased, a bare host, and not the agent host', () => {
 	const base = { id: 'acme', domain: 'agent.acme.com', website: 'https://www.acme.com/', name: 'Acme' };
 	assert.equal(sitesFromEnv(JSON.stringify(base))[0].main_domain, '');
