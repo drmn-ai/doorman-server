@@ -38,10 +38,13 @@ test('a reply shows at most three things', async () => {
 	const shown: ShowAction[] = [];
 	const list = ['#a', '#b', '#c', '#d'].map((id) => ({ id, label: id }));
 	const tool = showOnPageTool(list, shown);
+	const results = [];
 	for (const a of list) {
-		await tool.call({ target: a.id });
+		results.push(JSON.parse(await tool.call({ target: a.id })).ok);
 	}
+	assert.deepEqual(results, [true, true, true, false]);
 	assert.equal(shown.length, 3);
+	assert.equal(JSON.parse(await tool.call({ target: '#a' })).ok, true, 'a target already shown still answers ok');
 });
 
 test('website chat can show a target from the visitor\'s page with its reply', async () => {

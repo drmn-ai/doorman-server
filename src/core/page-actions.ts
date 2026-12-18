@@ -69,7 +69,10 @@ export function showOnPageTool(list: PageAction[], shown: ShowAction[]): ChatToo
 			if (typeof target !== 'string' || !ids.has(target)) {
 				return JSON.stringify({ ok: false, message: 'That target is not on this page. Pick one from the list, or name the page instead.' });
 			}
-			if (!shown.some((a) => a.target === target) && shown.length < 3) {
+			if (!shown.some((a) => a.target === target)) {
+				if (shown.length >= 3) {
+					return JSON.stringify({ ok: false, message: 'This reply already shows three things. Name this page in words instead.' });
+				}
 				shown.push({ type: 'show', target });
 			}
 			const label = list.find((a) => a.id === target)?.label ?? target;
