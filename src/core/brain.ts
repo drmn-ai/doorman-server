@@ -189,7 +189,7 @@ export class ChatBrain implements Brain {
 				lines.push("You are speaking with a visitor by voice. Keep answers to one or two short sentences, in a natural spoken style. Don't read out URLs; name the page instead.");
 				break;
 			default:
-				lines.push('You are chatting with a visitor on the website. Keep answers short and friendly. Plain text only, no Markdown. Include a page URL when it helps.');
+				lines.push('You are chatting with a visitor on the website. Keep answers short and friendly. Plain text only, no Markdown. When you point to a page, use the show_on_page tool if you have it; otherwise include the page URL when it helps.');
 		}
 		const facts = Object.fromEntries(Object.entries(context.context ?? {}).filter(([, v]) => ['string', 'number', 'boolean'].includes(typeof v)));
 		if (Object.keys(facts).length) {

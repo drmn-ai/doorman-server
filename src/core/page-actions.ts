@@ -18,6 +18,8 @@ export interface ShowAction {
 }
 
 const MAX_ACTIONS = 40;
+/** How many entries are read at most, so a long list of junk can't keep the server busy. */
+const MAX_READ = 200;
 const MAX_ID = 200;
 const MAX_LABEL = 160;
 
@@ -29,13 +31,18 @@ export function readPageActions(input: unknown): PageAction[] {
 	}
 	const seen = new Set<string>();
 	const list: PageAction[] = [];
-	for (const item of raw.slice(0, MAX_ACTIONS)) {
+	// Bad and repeated entries don't use up the cap: only kept targets count toward it.
+	for (const item of raw.slice(0, MAX_READ)) {
+		if (list.length >= MAX_ACTIONS) {
+			break;
+		}
 		if (item === null || typeof item !== 'object') {
 			continue;
 		}
-		const id = clean((item as { id?: unknown }).id, MAX_ID);
-		const label = clean((item as { label?: unknown }).label, MAX_LABEL);
-		if (id === '' || label === '' || seen.has(id)) {
+		// An id is dropped when too long, not cut: a cut id would match nothing the widget offered.
+		const id = clean((item as { id?: unknown }).id);
+		const label = [...clean((item as { label?: unknown }).label)].slice(0, MAX_LABEL).join('');
+		if (id === '' || [...id].length > MAX_ID || label === '' || seen.has(id)) {
 			continue;
 		}
 		seen.add(id);
@@ -44,12 +51,12 @@ export function readPageActions(input: unknown): PageAction[] {
 	return list;
 }
 
-function clean(value: unknown, max: number): string {
+function clean(value: unknown): string {
 	if (typeof value !== 'string') {
 		return '';
 	}
 	// One line of plain text: no control characters, so a label can't pose as a new instruction line.
-	return [...value.replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, ' ').replace(/\s+/g, ' ').trim()].slice(0, max).join('');
+	return value.slice(0, 4000).replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
 /** The chat tool. Each call that names a listed target is added to `shown`, at most three per reply. */

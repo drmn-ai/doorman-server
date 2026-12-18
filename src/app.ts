@@ -379,7 +379,9 @@ export function createApp(deps: AppDeps): Hono {
 		}
 		const note = captured.note;
 		const body: { reply: string; request?: boolean; saved?: boolean; delivered?: boolean; actions?: ShowAction[] } = { reply: reply || note?.message || s.config.text.unavailable };
-		if (reply && shown.length) {
+		// Only the model's own reply carries what it showed. When its last turn failed after a saved
+		// lead, the reply is the saved-lead note, and the targets it picked earlier stay off.
+		if (reply && reply !== note?.message && shown.length) {
 			body.actions = shown;
 		}
 		if (note !== null) {
