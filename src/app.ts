@@ -16,6 +16,7 @@ import { siteForHost, type SiteConfig } from './sites.ts';
 import type { Cache, Db } from './store.ts';
 import { postJson, safeGet } from './http.ts';
 import { CAPTURE_LEAD_TOOL, handoffReminder, submitLead, type LeadDeps } from './leads.ts';
+import { readPageActions, showOnPageTool, type ShowAction } from './core/page-actions.ts';
 import { LOOKUP_ORDER_TOOL, lookupGuestOrder } from './orders.ts';
 import { DEEPGRAM_SAMPLE_RATE, deepgramProtocols, deepgramSettings, grantDeepgramToken } from './voice/deepgram.ts';
 
@@ -364,6 +365,12 @@ export function createApp(deps: AppDeps): Hono {
 				},
 			});
 		}
+		// The visitor's page: the widget sends the sections, tabs and links it can show.
+		const shown: ShowAction[] = [];
+		const pageActions = readPageActions(input);
+		if (pageActions.length) {
+			tools.push(showOnPageTool(pageActions, shown));
+		}
 		let reply = '';
 		try {
 			reply = (await s.budgeted.reply(messages, { channel: 'web', tools })).trim();
@@ -371,7 +378,12 @@ export function createApp(deps: AppDeps): Hono {
 			console.error(e);
 		}
 		const note = captured.note;
-		const body: { reply: string; request?: boolean; saved?: boolean; delivered?: boolean } = { reply: reply || note?.message || s.config.text.unavailable };
+		const body: { reply: string; request?: boolean; saved?: boolean; delivered?: boolean; actions?: ShowAction[] } = { reply: reply || note?.message || s.config.text.unavailable };
+		// Only the model's own reply carries what it showed. When its last turn failed after a saved
+		// lead, the reply is the saved-lead note, and the targets it picked earlier stay off.
+		if (reply && reply !== note?.message && shown.length) {
+			body.actions = shown;
+		}
 		if (note !== null) {
 			body.request = true;
 			body.saved = true;
