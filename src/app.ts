@@ -3,6 +3,8 @@
  * website widget's chat, voice, and search endpoints, plus the script a site adds to load the widget.
  */
 import { createConsole } from './console.ts';
+import { playground } from './playground.ts';
+import { siteBrain } from './site-brain.ts';
 import { createHash, createHmac } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { Hono, type Context } from 'hono';
@@ -162,17 +164,7 @@ export function createApp(deps: AppDeps): Hono {
 		}
 		const apiKey = env[config.ai.api_key_env] ?? '';
 		const knowledge = new SiteKnowledge(deps.db, config.id, config.name, config.website, { about: config.about, skip_pages: config.skip_pages });
-		const brain = new ChatBrain(knowledge, {
-			base_url: config.ai.base_url,
-			api_key: apiKey,
-			model: config.ai.model,
-			site_name: config.name,
-			instructions: config.instructions,
-			assistant_name: config.assistant_name,
-			max_reply_tokens: config.limits.max_reply_tokens,
-			leads: config.leads.enabled,
-			orders: config.orders.url !== '',
-		}, deps.post);
+		const brain = siteBrain(config, knowledge, apiKey, deps.post);
 		const limits = new Limits(deps.cache, config.id);
 		const budgeted = new BudgetedBrain(brain, limits, config.limits.daily_replies);
 		const made: Site = {
@@ -198,6 +190,8 @@ export function createApp(deps: AppDeps): Hono {
 	const app = new Hono();
 
 	app.all('/v1/console', (c) => controls.handle(c.req.raw, c.req.header('host')?.toLowerCase() ?? ''));
+	app.all('/v1/console/playground', (c) => controls.handle(c.req.raw, c.req.header('host')?.toLowerCase() ?? '',
+		(config, input) => playground(config, input, deps.db, deps.cache, env[config.ai.api_key_env] ?? '', deps.post)));
 
 	app.use('*', async (c, next) => {
 		const s = await site(c.req.header('host') ?? '');

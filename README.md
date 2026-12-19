@@ -395,3 +395,9 @@ The console calls `GET /v1/console?site=<agent-domain>` on the first managed hos
 Writes require `DOORMAN_PUBLISH=enabled`. A JSON POST containing the current `revision` and a `changes` object applies validated fields to one site. A stale revision returns 409. Settings are stored separately in Postgres. Restoring a field to its deployment value removes the override. Updated settings propagate to running instances in about ten seconds. Agent discovery documents can be cached for five minutes. Disabling publishing keeps existing overrides. Removing a site from management reverts that site to its environment configuration.
 
 Managed sites count successful website chat responses and voice session grants in daily UTC buckets from activation. Reporting also uses current limit counters, existing agent conversation and lead totals, and the latest page index. No new visitor identifiers or transcripts are collected.
+
+### Private Playground
+
+The console can POST a text preview to `/v1/console/playground?site=<agent-domain>` with the same server credential. Use the current revision, a mode of `published` (empty changes) or `draft` (a validated changes object), a channel of `web` or `agent`, and alternating user and assistant messages ending with a user message. The scenario can be `normal`, `unavailable` or, for agents, `handoff`. An optional agentName identifies a simulated personal agent.
+
+Normal previews use the site's configured AI provider and may incur costs. Use fictional test data. A separate per-site allowance limits model previews to 20 per five minutes and 300 per UTC day. The preview does not publish, capture leads, query orders, use visitor quotas, create conversations or record visitor analytics. It simulates the agent's message context without a live protocol session. The output lists any pages supplied to the model and any blocked actions.

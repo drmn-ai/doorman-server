@@ -154,7 +154,11 @@ export function createConsole(db: Db, sites: SiteConfig[], env: Env) {
 		cache.set(s.id, { expires: Date.now() + 10000, row });
 		return row;
 	}
-	async function handle(request: Request, host: string): Promise<Response> {
+	async function handle(
+		request: Request,
+		host: string,
+		preview?: (config: SiteConfig, input: Record<string, unknown>) => Promise<Response>,
+	): Promise<Response> {
 		const target = new URL(request.url).searchParams.get('site') ?? host;
 		const site = sites.find((s) => s.domain === target);
 		if (host !== hosts[0]) return reply(404, { error: 'Not found' });
@@ -164,7 +168,7 @@ export function createConsole(db: Db, sites: SiteConfig[], env: Env) {
 			return reply(404, { error: 'Not found' });
 		const base = defaults(site, env);
 		const current = await read(site, true);
-		if (request.method === 'GET') {
+		if (!preview && request.method === 'GET') {
 			const effective = apply(site, base, current.changes);
 			return reply(200, {
 				domain: site.domain,
@@ -180,11 +184,11 @@ export function createConsole(db: Db, sites: SiteConfig[], env: Env) {
 				usage: await usage(db, site.id),
 			});
 		}
-		if (env.DOORMAN_PUBLISH !== 'enabled') return reply(403, { error: 'Read only' });
+		if (!preview && env.DOORMAN_PUBLISH !== 'enabled') return reply(403, { error: 'Read only' });
 		if (request.method !== 'POST' || !request.headers.get('content-type')?.startsWith('application/json'))
 			return reply(405, { error: 'Expected JSON POST' });
 		const raw = await request.text();
-		if (Buffer.byteLength(raw) > 65536) return reply(413, { error: 'Too large' });
+		if (Buffer.byteLength(raw) > (preview ? 131072 : 65536)) return reply(413, { error: 'Too large' });
 		let data;
 		try {
 			data = JSON.parse(raw);
@@ -192,7 +196,7 @@ export function createConsole(db: Db, sites: SiteConfig[], env: Env) {
 			return reply(400, { error: 'Invalid JSON' });
 		}
 		const edits = data?.changes;
-		if (!edits || typeof edits !== 'object' || Array.isArray(edits) || !Object.keys(edits).length)
+		if (!edits || typeof edits !== 'object' || Array.isArray(edits) || (!preview && !Object.keys(edits).length))
 			return reply(400, { error: 'No edits' });
 		const conflict = () => reply(409, { error: 'Settings changed. Reload before publishing.' });
 		if (data.revision !== current.revision) return conflict();
@@ -202,6 +206,13 @@ export function createConsole(db: Db, sites: SiteConfig[], env: Env) {
 			if (value === base[field]) delete changes[field];
 			else changes[field] = value as Fields[string];
 		}
+		// Only the separate preview route supplies this callback. No settings write or live cache update.
+		if (preview) {
+			if (data.mode !== 'draft' && (data.mode !== 'published' || Object.keys(edits).length))
+				return reply(400, { error: 'Invalid preview mode' });
+			return preview(apply(site, base, changes), data);
+		}
+		if ('mode' in data || 'messages' in data) return reply(400, { error: 'Unexpected preview data' });
 		const updated = now();
 		const count =
 			current.revision === 0
