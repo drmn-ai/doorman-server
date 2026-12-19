@@ -324,7 +324,8 @@ export function createApp(deps: AppDeps): Hono {
 		const typed: string[] = [];
 		// The widget already cuts long chats in steps of 6 up to 16; cut the same way here, so each
 		// request repeats the one before it and the provider can read it from its cache.
-		const usable = list.slice(-40).filter((m) => {
+		// The body is capped at MAX_BODY, so the whole list is bounded; a pre-cut would slide the window.
+		const usable = list.filter((m) => {
 			const r = m !== null && typeof m === 'object' ? (m as { role?: unknown; content?: unknown }) : {};
 			return (r.role === 'user' || r.role === 'assistant') && typeof r.content === 'string' && r.content.trim() !== '';
 		});

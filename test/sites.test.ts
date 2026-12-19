@@ -157,6 +157,7 @@ test('the invite is off unless enabled, and has a line and a delay', () => {
 	const [on] = sitesFromEnv(JSON.stringify([{ ...MINIMAL, invite: { enabled: true, text: '  Looking for\n something? ', delay: 4.5 } }]));
 	assert.deepEqual(on.invite, { enabled: true, text: 'Looking for something?', delay: 4.5 });
 	assert.equal(sitesFromEnv(JSON.stringify([{ ...MINIMAL, invite: { enabled: true, delay: 0 } }]))[0].invite.delay, 0);
+	assert.equal(sitesFromEnv(JSON.stringify([{ ...MINIMAL, invite: { text: '😀'.repeat(160) } }]))[0].invite.text, '😀'.repeat(160), '160 characters, counted as characters, are allowed');
 	for (const [invite, why] of [
 		['yes', /invite must be an object/],
 		[{ enabled: 'yes' }, /invite\.enabled must be true or false/],

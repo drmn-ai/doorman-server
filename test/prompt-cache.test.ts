@@ -137,4 +137,13 @@ test('website chat sends its hashed conversation name to xAI and cuts long chats
 	assert.equal(sent[0].headers['x-grok-conv-id'], webConversation('example', '3f2a1c9e-1b2d-4c5e-8f90-123456789abc', 'pepper'));
 	const contents = sent[0].json.messages.filter((m) => m.role !== 'system').map((m) => m.content);
 	assert.deepEqual(contents, long.slice(6).map((m) => m.content), '17 messages are cut to the last 11, as the widget does');
+
+	// A client that sends a long history keeps the same start from one message to the next.
+	const starts: string[] = [];
+	for (const count of [59, 61, 63]) {
+		sent.length = 0;
+		await chat(Array.from({ length: count }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', content: `message ${i + 1}` })));
+		starts.push(String(sent[0].json.messages.find((m) => m.role === 'user')?.content));
+	}
+	assert.deepEqual(starts, ['message 49', 'message 49', 'message 49'], 'the window stays put between steps, however long the history');
 });

@@ -346,7 +346,7 @@ function siteFromInput(item: unknown, index: number, allowHttp: boolean, env: No
 	}
 	const invite = group('invite', input.invite);
 	const inviteText = str('invite.text', invite.text, '').replace(/\s+/g, ' ').trim();
-	if (inviteText.length > INVITE_MAX) {
+	if ([...inviteText].length > INVITE_MAX) {
 		fail('invite.text', `must be at most ${INVITE_MAX} characters`);
 	}
 	const inviteDelay = invite.delay === undefined ? EXAMPLE.invite.delay : invite.delay;
@@ -398,7 +398,7 @@ function siteFromInput(item: unknown, index: number, allowHttp: boolean, env: No
 		position,
 		invite: {
 			enabled: bool('invite.enabled', invite.enabled, false),
-			text: inviteText !== '' ? inviteText : `Hi! Questions about ${name}? I can help.`.slice(0, INVITE_MAX),
+			text: inviteText !== '' ? inviteText : [...`Hi! Questions about ${name}? I can help.`].slice(0, INVITE_MAX).join(''),
 			delay: inviteDelay as number,
 		},
 		ai: {
