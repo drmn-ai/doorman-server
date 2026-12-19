@@ -48,6 +48,21 @@ export interface SiteConfig {
 	deepgram: DeepgramConfig;
 	agents: boolean;
 	color: string;
+	/**
+	 * Where this site's chat button sits: bottom-right, bottom-left, bottom-center, middle-right or
+	 * middle-left. Empty uses DOORMAN_POSITION. `data-position` on the embed tag still wins.
+	 */
+	position: string;
+	/**
+	 * A short line in a bubble next to the chat button, a few seconds after a visitor arrives, once
+	 * per visit. Off unless enabled. Empty text uses "Hi! Questions about {name}? I can help."
+	 */
+	invite: {
+		enabled: boolean;
+		text: string;
+		/** Seconds after the page opens, 0 to 120. */
+		delay: number;
+	};
 	ai: {
 		base_url: string;
 		model: string;
@@ -102,6 +117,8 @@ const EXAMPLE: SiteConfig = {
 	deepgram: { ...DEEPGRAM_DEFAULTS },
 	agents: true,
 	color: '#1f2937',
+	position: '',
+	invite: { enabled: false, text: '', delay: 5 },
 	ai: {
 		base_url: 'https://api.x.ai/v1',
 		model: 'grok-4.7',
@@ -128,8 +145,9 @@ const EXAMPLE: SiteConfig = {
 };
 
 /** A site as written in DOORMAN_SITES: `id`, `domain`, `website` and `name` are required, the rest is optional. */
-type SiteInput = Partial<Omit<SiteConfig, 'ai' | 'limits' | 'text' | 'deepgram' | 'leads' | 'orders'>> & {
+type SiteInput = Partial<Omit<SiteConfig, 'ai' | 'limits' | 'text' | 'deepgram' | 'leads' | 'orders' | 'invite'>> & {
 	ai?: Partial<SiteConfig['ai']>;
+	invite?: Partial<SiteConfig['invite']>;
 	limits?: Partial<SiteConfig['limits']>;
 	text?: Partial<SiteConfig['text']>;
 	deepgram?: Partial<SiteConfig['deepgram']>;
@@ -138,6 +156,12 @@ type SiteInput = Partial<Omit<SiteConfig, 'ai' | 'limits' | 'text' | 'deepgram' 
 };
 
 type Json = Record<string, unknown>;
+
+/** Where a chat button can sit. */
+export const WIDGET_POSITIONS = ['bottom-right', 'bottom-left', 'bottom-center', 'middle-right', 'middle-left'] as const;
+/** The longest invite line, and the longest wait before it shows, in seconds. */
+export const INVITE_MAX = 160;
+export const INVITE_MAX_DELAY = 120;
 
 function isObject(value: unknown): value is Json {
 	return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -224,6 +248,7 @@ function applyVoiceEnv(base: SiteConfig, env: NodeJS.ProcessEnv): SiteConfig {
 	return {
 		...base,
 		ai: { ...base.ai },
+		invite: { ...base.invite },
 		limits: { ...base.limits },
 		text: { ...base.text },
 		leads: { ...base.leads },
@@ -315,6 +340,19 @@ function siteFromInput(item: unknown, index: number, allowHttp: boolean, env: No
 	if (!/^#[0-9a-fA-F]{6}$/.test(color)) {
 		fail('color', 'must be a hex color such as #1f2937');
 	}
+	const position = str('position', input.position, '').trim().toLowerCase();
+	if (position !== '' && !(WIDGET_POSITIONS as readonly string[]).includes(position)) {
+		fail('position', `must be one of ${WIDGET_POSITIONS.join(', ')}`);
+	}
+	const invite = group('invite', input.invite);
+	const inviteText = str('invite.text', invite.text, '').replace(/\s+/g, ' ').trim();
+	if ([...inviteText].length > INVITE_MAX) {
+		fail('invite.text', `must be at most ${INVITE_MAX} characters`);
+	}
+	const inviteDelay = invite.delay === undefined ? EXAMPLE.invite.delay : invite.delay;
+	if (typeof inviteDelay !== 'number' || !Number.isFinite(inviteDelay) || inviteDelay < 0 || inviteDelay > INVITE_MAX_DELAY) {
+		fail('invite.delay', `must be a number of seconds from 0 to ${INVITE_MAX_DELAY}`);
+	}
 	const baseUrl = str('ai.base_url', ai.base_url, EXAMPLE.ai.base_url);
 	const insecureBase = insecureUrl(baseUrl, allowHttp);
 	if (insecureBase !== null) {
@@ -357,6 +395,12 @@ function siteFromInput(item: unknown, index: number, allowHttp: boolean, env: No
 		deepgram,
 		agents: bool('agents', input.agents, true),
 		color,
+		position,
+		invite: {
+			enabled: bool('invite.enabled', invite.enabled, false),
+			text: inviteText !== '' ? inviteText : [...`Hi! Questions about ${name}? I can help.`].slice(0, INVITE_MAX).join(''),
+			delay: inviteDelay as number,
+		},
 		ai: {
 			base_url: baseUrl,
 			model: str('ai.model', ai.model, EXAMPLE.ai.model),

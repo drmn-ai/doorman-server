@@ -143,3 +143,29 @@ test('main_domain is optional, lowercased, a bare host, and not the agent host',
 	assert.throws(() => sitesFromEnv(JSON.stringify({ ...base, main_domain: 'https://www.acme.com/' })), /site "acme": main_domain must be a host name/);
 	assert.throws(() => sitesFromEnv(JSON.stringify({ ...base, main_domain: 'agent.acme.com' })), /site "acme": main_domain must differ from domain/);
 });
+
+test('position is optional, one of the five places, and empty leaves it to DOORMAN_POSITION', () => {
+	assert.equal(sitesFromEnv(JSON.stringify([MINIMAL]))[0].position, '');
+	assert.equal(sitesFromEnv(JSON.stringify([{ ...MINIMAL, position: ' Bottom-Right ' }]))[0].position, 'bottom-right');
+	assert.throws(() => sitesFromEnv(JSON.stringify([{ ...MINIMAL, position: 'top-left' }])), /site "acme": position must be one of bottom-right, bottom-left/);
+	assert.throws(() => sitesFromEnv(JSON.stringify([{ ...MINIMAL, position: 3 }])), /site "acme": position must be text/);
+});
+
+test('the invite is off unless enabled, and has a line and a delay', () => {
+	const [plain] = sitesFromEnv(JSON.stringify([MINIMAL]));
+	assert.deepEqual(plain.invite, { enabled: false, text: 'Hi! Questions about Acme? I can help.', delay: 5 });
+	const [on] = sitesFromEnv(JSON.stringify([{ ...MINIMAL, invite: { enabled: true, text: '  Looking for\n something? ', delay: 4.5 } }]));
+	assert.deepEqual(on.invite, { enabled: true, text: 'Looking for something?', delay: 4.5 });
+	assert.equal(sitesFromEnv(JSON.stringify([{ ...MINIMAL, invite: { enabled: true, delay: 0 } }]))[0].invite.delay, 0);
+	assert.equal(sitesFromEnv(JSON.stringify([{ ...MINIMAL, invite: { text: '😀'.repeat(160) } }]))[0].invite.text, '😀'.repeat(160), '160 characters, counted as characters, are allowed');
+	for (const [invite, why] of [
+		['yes', /invite must be an object/],
+		[{ enabled: 'yes' }, /invite\.enabled must be true or false/],
+		[{ text: 'x'.repeat(161) }, /invite\.text must be at most 160 characters/],
+		[{ delay: 121 }, /invite\.delay must be a number of seconds from 0 to 120/],
+		[{ delay: -1 }, /invite\.delay must be a number/],
+		[{ delay: '5' }, /invite\.delay must be a number/],
+	] as const) {
+		assert.throws(() => sitesFromEnv(JSON.stringify([{ ...MINIMAL, invite }])), why, JSON.stringify(invite));
+	}
+});

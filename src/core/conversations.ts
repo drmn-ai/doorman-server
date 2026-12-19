@@ -8,7 +8,7 @@
 import { randomBytes } from 'node:crypto';
 import { PapError } from './errors.ts';
 import { b64urlEncode, hashEquals, isObject, sha256, type Json } from './jose.ts';
-import type { Brain, ChatMessage } from './brain.ts';
+import { chatWindow, type Brain, type ChatMessage } from './brain.ts';
 import type { Session } from './session.ts';
 import type { Db, Row } from '../store.ts';
 import { now } from '../store.ts';
@@ -413,7 +413,9 @@ export class Conversations {
 			}
 			return;
 		}
-		history = history.slice(-(this.options.history ?? 30));
+		// Cut in steps, so each reply's request repeats the one before it and the provider can cache it.
+		const max = this.options.history ?? 30;
+		history = chatWindow(history, max, Math.max(1, Math.floor(max / 3)));
 		let context: Json = {};
 		try {
 			const parsed: unknown = JSON.parse(String(conversation.context));
@@ -424,7 +426,9 @@ export class Conversations {
 
 		let text = '';
 		try {
-			text = (await this.brain.reply(history, { channel: 'agent', agent: String(conversation.client_name), human, direct: parentId !== '', context })).trim();
+			// One cache name per conversation; a direct conversation shares its parent's.
+			const cacheName = 'pap-' + sha256(parentId !== '' ? parentId : id).slice(0, 32);
+			text = (await this.brain.reply(history, { channel: 'agent', agent: String(conversation.client_name), human, direct: parentId !== '', context, conversation: cacheName })).trim();
 		} catch {
 			text = '';
 		}

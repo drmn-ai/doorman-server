@@ -2,17 +2,17 @@
  * The HTTP service: for each site, its poppy.json, its Personal Agent Protocol endpoint, and the
  * website widget's chat, voice, and search endpoints, plus the script a site adds to load the widget.
  */
-import { createHash } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { Hono, type Context } from 'hono';
 import { PapError } from './core/errors.ts';
 import { AgentDirectory } from './core/agents.ts';
 import { SessionVerifier, type Session } from './core/session.ts';
-import { ChatBrain, type ChatMessage, type ChatTool } from './core/brain.ts';
+import { ChatBrain, chatWindow, type ChatMessage, type ChatTool } from './core/brain.ts';
 import { crawl, SiteKnowledge } from './core/knowledge.ts';
 import { Conversations, type Query } from './core/conversations.ts';
 import { BudgetedBrain, Limits, visitor } from './limits.ts';
-import { siteForHost, type SiteConfig } from './sites.ts';
+import { siteForHost, WIDGET_POSITIONS, type SiteConfig } from './sites.ts';
 import type { Cache, Db } from './store.ts';
 import { postJson, safeGet } from './http.ts';
 import { CAPTURE_LEAD_TOOL, handoffReminder, submitLead, type LeadDeps } from './leads.ts';
@@ -34,8 +34,22 @@ export interface AppDeps {
 }
 
 const MAX_BODY = 262144;
+/** Website chat history: up to 16 messages, cut in steps of 6, as the widget's chatWindow() does. */
+const CHAT_HISTORY = 16;
+const CHAT_STEP = 6;
+
+/**
+ * The cache name for one website chat: a keyed hash of the widget's random chat id, so the
+ * provider never sees the visitor's own value. Empty when the widget sent no usable id.
+ */
+export function webConversation(siteId: string, chatId: string, salt: string | undefined): string {
+	if (!/^[A-Za-z0-9_-]{8,128}$/.test(chatId)) {
+		return '';
+	}
+	return 'web-' + createHmac('sha256', salt || 'doorman-ai').update(`${siteId}:${chatId}`).digest('hex').slice(0, 32);
+}
+
 const ENDPOINT = '/v1/conversations';
-const WIDGET_POSITIONS = ['bottom-right', 'bottom-left', 'bottom-center', 'middle-right', 'middle-left'] as const;
 
 /** Where the chat button sits. An empty or unknown value is the bottom-right corner. */
 export function widgetPosition(value: string | undefined): (typeof WIDGET_POSITIONS)[number] {
@@ -308,7 +322,14 @@ export function createApp(deps: AppDeps): Hono {
 		// inside a word, that word is dropped here, so a number or email cut in two can't pass as typed.
 		// A word that ends right at the cut is whole and stays.
 		const typed: string[] = [];
-		for (const m of list.slice(-12)) {
+		// The widget already cuts long chats in steps of 6 up to 16; cut the same way here, so each
+		// request repeats the one before it and the provider can read it from its cache.
+		// The body is capped at MAX_BODY, so the whole list is bounded; a pre-cut would slide the window.
+		const usable = list.filter((m) => {
+			const r = m !== null && typeof m === 'object' ? (m as { role?: unknown; content?: unknown }) : {};
+			return (r.role === 'user' || r.role === 'assistant') && typeof r.content === 'string' && r.content.trim() !== '';
+		});
+		for (const m of chatWindow(usable, CHAT_HISTORY, CHAT_STEP)) {
 			const role = m !== null && typeof m === 'object' ? (m as { role?: unknown }).role : null;
 			const content = m !== null && typeof m === 'object' && typeof (m as { content?: unknown }).content === 'string' ? ((m as { content: string }).content).trim() : '';
 			if ((role === 'user' || role === 'assistant') && content !== '') {
@@ -373,7 +394,7 @@ export function createApp(deps: AppDeps): Hono {
 		}
 		let reply = '';
 		try {
-			reply = (await s.budgeted.reply(messages, { channel: 'web', tools })).trim();
+			reply = (await s.budgeted.reply(messages, { channel: 'web', tools, conversation: webConversation(s.config.id, sessionId, env.VISITOR_SALT) })).trim();
 		} catch (e) {
 			console.error(e);
 		}
@@ -563,7 +584,8 @@ export function createApp(deps: AppDeps): Hono {
 			worklet: versionedAsset(base, 'mic-worklet.js', WORKLET_VERSION),
 			chat: config.chat,
 			voice: voiceReady(current(c)),
-			position: widgetPosition(env.DOORMAN_POSITION),
+			position: widgetPosition(config.position || env.DOORMAN_POSITION),
+			invite: config.invite.enabled ? { text: config.invite.text, delay: config.invite.delay } : null,
 			color: /^#[0-9a-f]{3,8}$/i.test(config.color) ? config.color : '#1f2937',
 			text: {
 				title: config.text.title,
@@ -571,6 +593,7 @@ export function createApp(deps: AppDeps): Hono {
 				greeting: config.text.greeting,
 				open: 'Open the assistant',
 				close: 'Close',
+				dismiss: 'Hide this message',
 				input: 'Type your question',
 				send: 'Send',
 				talk: 'Talk',
