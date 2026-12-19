@@ -196,7 +196,8 @@ export class ChatBrain implements Brain {
 	}
 
 	/**
-	 * Fields that keep each reply's cost bounded: a cap on its length and, on xAI, low reasoning effort.
+	 * Fields that keep each reply's cost bounded: a cap on its length and, on the reasoning models of
+	 * xAI, OpenAI and Gemini, low reasoning effort.
 	 * Reasoning tokens are billed like reply tokens.
 	 */
 	limits(): Record<string, unknown> {
@@ -207,7 +208,7 @@ export class ChatBrain implements Brain {
 			// OpenAI's newer models take only max_completion_tokens; most other providers take max_tokens.
 			fields[host === 'api.openai.com' ? 'max_completion_tokens' : 'max_tokens'] = cap;
 		}
-		if (host === 'api.x.ai' && this.settings.model.toLowerCase().startsWith('grok-')) {
+		if (lowEffort(host, this.settings.model)) {
 			fields.reasoning_effort = 'low';
 		}
 		return fields;
@@ -348,4 +349,23 @@ function savedNote(output: string): string {
 		// Not a lead result.
 	}
 	return '';
+}
+
+/**
+ * Reasoning models known to take reasoning_effort "low" on chat completions: Grok, OpenAI's GPT-5 and
+ * GPT-6 families, and Gemini 3 and later on Google's OpenAI-compatible address. Other models get no
+ * effort field, since a model without reasoning refuses it.
+ */
+export function lowEffort(host: string, model: string): boolean {
+	const m = model.toLowerCase();
+	switch (host) {
+		case 'api.x.ai':
+			return m.startsWith('grok-');
+		case 'api.openai.com':
+			return /^gpt-[56](\.|-|$)/.test(m);
+		case 'generativelanguage.googleapis.com':
+			return /^gemini-([3-9]|\d\d)/.test(m);
+		default:
+			return false;
+	}
 }

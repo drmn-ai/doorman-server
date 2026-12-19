@@ -19,6 +19,7 @@ import { CAPTURE_LEAD_TOOL, handoffReminder, submitLead, type LeadDeps } from '.
 import { readPageActions, showOnPageTool, type ShowAction } from './core/page-actions.ts';
 import { LOOKUP_ORDER_TOOL, lookupGuestOrder } from './orders.ts';
 import { DEEPGRAM_SAMPLE_RATE, deepgramProtocols, deepgramSettings, grantDeepgramToken } from './voice/deepgram.ts';
+import { hostOf, isRealtimeProvider, realtimeSession, voiceKeyEnv } from './voice/realtime.ts';
 
 export interface AppDeps {
 	db: Db;
@@ -413,6 +414,20 @@ export function createApp(deps: AppDeps): Hono {
 		return json(c, 200, body, widgetHeaders(origin));
 	});
 
+	/**
+	 * The key for this site's speech-to-speech voice provider: the chat key when chat is on the same
+	 * provider, or the provider's own variable (ai.voice_key_env, else XAI_API_KEY, OPENAI_API_KEY or
+	 * GEMINI_API_KEY). Empty for Deepgram, which has its own.
+	 */
+	function voiceKey(s: Site): string {
+		const provider = s.config.voice_provider;
+		if (!isRealtimeProvider(provider)) {
+			return '';
+		}
+		const name = voiceKeyEnv(provider, s.config.ai.base_url, s.config.ai.api_key_env, s.config.ai.voice_key_env);
+		return name === s.config.ai.api_key_env ? s.apiKey : (env[name] ?? '').trim();
+	}
+
 	/** True when this site's voice provider has a key. The Deepgram key is never the chat key. */
 	function voiceReady(s: Site): boolean {
 		if (!s.config.voice) {
@@ -421,7 +436,7 @@ export function createApp(deps: AppDeps): Hono {
 		if (s.config.voice_provider === 'deepgram') {
 			return (env.DEEPGRAM_API_KEY ?? '').trim() !== '';
 		}
-		return s.apiKey !== '';
+		return voiceKey(s) !== '';
 	}
 
 	/** The instructions both voice providers speak from, including the site-search tool and, when it is on, lead capture. */
@@ -494,31 +509,25 @@ export function createApp(deps: AppDeps): Hono {
 				settings: deepgramSettings(s.config.deepgram, instructions, s.config.text.greeting, s.config.leads.enabled ? [CAPTURE_LEAD_TOOL] : []),
 			}, widgetHeaders(origin));
 		}
-		const base = s.config.ai.base_url.replace(/\/+$/, '');
-		const response = await (deps.post ?? postJson)(`${base}/realtime/client_secrets`, { Authorization: `Bearer ${s.apiKey}` }, { expires_after: { seconds: 120 } }, 15000);
-		let token: unknown = null;
-		try {
-			token = response?.status === 200 ? (JSON.parse(response.body) as { value?: unknown }).value : null;
-		} catch {
-			token = null;
-		}
-		if (typeof token !== 'string' || token === '') {
+		const provider = s.config.voice_provider;
+		if (!isRealtimeProvider(provider)) {
 			return fail(c, 502, unavailable, origin);
 		}
-		const audio = { format: { type: 'audio/pcm', rate: 24000 } };
-		return json(c, 200, {
-			provider: 'xai',
-			url: `wss://${new URL(base).host}/v1/realtime?model=${encodeURIComponent(s.config.ai.voice_model)}`,
-			token,
-			max_seconds,
-			session: {
-				voice: s.config.ai.voice_name,
-				instructions,
-				turn_detection: { type: 'server_vad' },
-				audio: { input: audio, output: audio },
-				tools: voiceTools(s),
-			},
-		}, widgetHeaders(origin));
+		const session = await realtimeSession(deps.post ?? postJson, {
+			provider,
+			apiKey: voiceKey(s),
+			// xAI voice uses the chat address when chat is on xAI too, and xAI's own otherwise.
+			baseUrl: hostOf(s.config.ai.base_url) === 'api.x.ai' ? s.config.ai.base_url : 'https://api.x.ai/v1',
+			model: s.config.ai.voice_model,
+			voice: s.config.ai.voice_name,
+			instructions,
+			tools: voiceTools(s),
+			maxSeconds: max_seconds,
+		});
+		if (session === null) {
+			return fail(c, 502, unavailable, origin);
+		}
+		return json(c, 200, session, widgetHeaders(origin));
 	});
 
 	/** Site search for the voice agent's tool. It returns only the site's public pages. */
