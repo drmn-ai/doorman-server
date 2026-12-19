@@ -686,7 +686,12 @@ form svg { width: 18px; height: 18px; }
 				// Gemini can send the transcript of what the doorman is already answering late, even after an
 				// end_call for that goodbye. That isn't new speech, so it doesn't keep the call open. Words while
 				// the doorman talks come with `interrupted`, and words after its turn are new.
-				if ( ! call.answering ) {
+				if ( call.hangUp && call.hangUp.said ) {
+					// After the goodbye, this can still be the late transcript of the visitor's last words. Wait
+					// a little longer instead of staying on: if they said something new, the doorman answers it,
+					// and that answer keeps the call open (below).
+					call.hangUp.quietSince = Date.now();
+				} else if ( ! call.answering ) {
 					this.visitorSpeaking( call );
 				}
 				if ( ! call.heard ) {
@@ -700,6 +705,10 @@ form svg { width: 18px; height: 18px; }
 			if ( parts.length || ( typeof said === 'string' && said !== '' ) ) {
 				call.answering = true;
 				if ( ! call.inTurn ) {
+					if ( call.hangUp && call.hangUp.said ) {
+						// A new answer after the goodbye: the visitor said something more, so the call stays open.
+						this.cancelHangUp( call );
+					}
 					call.inTurn = true;
 					call.visitorTalking = false;
 					this.turnStarted( call );
@@ -1349,6 +1358,7 @@ form svg { width: 18px; height: 18px; }
 		armHangUp( call ) {
 			if ( call.hangUp && call.hangUp.turn ) {
 				call.hangUp.armed = true;
+				call.hangUp.said = true; // The goodbye turn is over.
 			}
 		}
 
@@ -1480,9 +1490,9 @@ form svg { width: 18px; height: 18px; }
 				this.openForm = null;
 				const done = data.message || t.formDone || t.sent;
 				this.add( 'bot', done );
-				// The assistant learns the request went, so it doesn't offer the form again. During a call the
-				// line joins the history with the call's other lines when it ends, so it isn't added twice.
-				if ( ! this.call ) {
+				// The assistant learns the request went, so it doesn't offer the form again. Once a call has its
+				// marker, the line joins the history with the call's other lines when it ends, so it isn't added twice.
+				if ( ! this.call || ! this.call.startEl ) {
 					this.history.push( { role: 'assistant', content: done } );
 				}
 				if ( t.sent ) {
