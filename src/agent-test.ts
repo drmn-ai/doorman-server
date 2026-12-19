@@ -11,7 +11,7 @@ const runKey = (site: SiteConfig, id: string) => 'agent-test:' + site.domain + '
 const headers = { 'Cache-Control': 'private, no-store', 'X-Robots-Tag': 'noindex, nofollow', 'Referrer-Policy': 'no-referrer' };
 type Run = { state: 'waiting' | 'asking' | 'answered' | 'failed' | 'cancelled'; revision: number; expires: number };
 
-export function agentTests(db: Db, cache: Cache, send: Transport) {
+export function agentTests(db: Db, cache: Cache, send: Transport, defer: (work: () => Promise<void>) => void) {
 	// The same conditional write claims and cancels a test. Tabs, retries and link previews cannot spend it twice.
 	async function transition(key: string, from: Run['state'], revision: number, patch: Json) {
 		return await db.run(
@@ -33,7 +33,14 @@ export function agentTests(db: Db, cache: Cache, send: Transport) {
 			await cache.set(runKey(site, id), run, 900);
 			return reply({ ...run, id });
 		}
-		if (!valid(id) || (action !== 'status' && action !== 'cancel')) return reply({}, 400);
+		if (!valid(id) || !['status','cancel','relay'].includes(String(action))) return reply({}, 400);
+		if (action === 'relay') {
+			if (!site.agents) return reply({}, 409);
+			const question = publicQuestion(data.question);
+			if (!question) return reply({}, 400);
+			const claimed = await claim(site, id, revision, question, 'relay');
+			if (claimed) defer(async () => { await claimed(); });
+		}
 		const key = runKey(site, id);
 		if (action === 'cancel') await transition(key, 'waiting', revision, { state: 'cancelled' });
 		const run = await cache.get<Run>(key);
@@ -49,21 +56,34 @@ export function agentTests(db: Db, cache: Cache, send: Transport) {
 		if (Buffer.byteLength(body) > 4096) return fail(413);
 		let data;
 		try { data = JSON.parse(body); } catch { return fail(400); }
-		const question = typeof data?.question === 'string' ? data.question.trim() : '';
-		if (!valid(data?.id) || !question || question.length > 600 || isTestMessage(question)) return fail(400);
-		const key = runKey(site, data.id);
-		if (!await transition(key, 'waiting', revision, { state: 'asking', question })) return fail(410);
-		const start = Date.now();
-		try {
-			const result = await askAgent(site, revision, question, cache, send);
-			// Keep the receipt available even if the original waiting window just elapsed.
-			await cache.set(key, { state: 'answered', revision, question, ...result, ms: Date.now() - start, expires: now() + 900 }, 900);
-			return Response.json({ answer: result.answer, receipt: result.receipt }, { headers });
-		} catch (error) {
-			const reason = error instanceof Error && ['discovery', 'session', 'answer'].includes(error.message) ? error.message : 'network';
-			await transition(key, 'asking', revision, { state: 'failed', reason });
-			return fail(502);
-		}
+		const question = publicQuestion(data?.question);
+		if (!valid(data?.id) || !question) return fail(400);
+		const claimed = await claim(site, data.id, revision, question, 'browser');
+		if (!claimed) return fail(410);
+		const result = await claimed();
+		return result ? Response.json({ answer: result.answer, receipt: result.receipt }, { headers }) : fail(502);
+	}
+
+	function publicQuestion(input: unknown) {
+		const text = typeof input === 'string' ? input.trim() : '';
+		return text && text.length <= 600 && !isTestMessage(text) ? text : '';
+	}
+
+	async function claim(site: SiteConfig, id: string, revision: number, question: string, via: 'browser' | 'relay') {
+		const key = runKey(site, id);
+		if (!await transition(key, 'waiting', revision, { state: 'asking', question, via })) return null;
+		return async () => {
+			const start = Date.now();
+			try {
+				const result = await askAgent(site, revision, question, cache, send);
+				await cache.set(key, { state: 'answered', revision, question, via, ...result, ms: Date.now() - start, expires: now() + 900 }, 900);
+				return result;
+			} catch (error) {
+				const reason = error instanceof Error && ['discovery', 'session', 'answer'].includes(error.message) ? error.message : 'network';
+				await transition(key, 'asking', revision, { state: 'failed', reason });
+				return null;
+			}
+		};
 	}
 	return { manage, ask };
 }
@@ -100,6 +120,7 @@ textarea,input{background:#0d1120;color:inherit;border:1px solid #55647f}button{
 <script nonce="${nonce}">
 const find=s=>document.querySelector(s), form=find('form'), ref=find('input'), query=find('textarea'), submit=find('button'), reply=find('#reply');
 find('#site').textContent=location.hostname;
+window.addEventListener('hashchange',()=>location.reload());
 const id=location.hash.slice(1);
 if(/^[a-zA-Z0-9_-]{32}$/.test(id)){ref.value=id;find('#manual').hidden=true;}
 async function ask(question){

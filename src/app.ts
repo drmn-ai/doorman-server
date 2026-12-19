@@ -193,7 +193,7 @@ export function createApp(deps: AppDeps): Hono {
 	}
 
 	const app = new Hono();
-	const tests = agentTests(deps.db, deps.cache, deps.agentFetch ?? fetch);
+	const tests = agentTests(deps.db, deps.cache, deps.agentFetch ?? fetch, deps.defer);
 	app.all('/v1/console/agent-test', (c) => controls.handle(c.req.raw, c.req.header('host')?.toLowerCase() ?? '', tests.manage));
 
 	// Only managed canonical hosts serve the browser bridge. Opening the page never starts a conversation.

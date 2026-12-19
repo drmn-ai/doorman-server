@@ -7,9 +7,12 @@ import { freshDb, fakeProvider, SITE } from './helpers.ts';
 async function fixture(answer?: string) {
 	const { db, cache } = await freshDb();
 	const other = { ...SITE, id: 'other', domain: 'agent.other.test' };
+	// Exclude background indexing of an empty fixture site from the protocol trace.
+	for (const site of [SITE, other]) await cache.incr('crawl_' + site.id, 600);
 	const secret = 'x'.repeat(36);
 	const provider = fakeProvider(answer);
 	const urls: string[] = [];
+	const jobs: Promise<void>[] = [];
 	const serve = async (req: Request): Promise<Response> => {
 		req.headers.set('host', new URL(req.url).host);
 		return await app.fetch(req);
@@ -17,7 +20,7 @@ async function fixture(answer?: string) {
 	const app = createApp({
 		db, cache, sites: [SITE, other],
 		env: { DOORMAN_CONTROL_KEY: secret, DOORMAN_CONTROL_HOSTS: [SITE.domain, other.domain].join(','), XAI_API_KEY: 'test' },
-		defer: () => {}, post: provider.post,
+		defer: job => { jobs.push(job()); }, post: provider.post,
 		agentFetch: async req => {
 			urls.push(req.url);
 			if (req.method === 'POST') assert.ok(req.headers.get('Poppy-Session'));
@@ -41,7 +44,7 @@ async function fixture(answer?: string) {
 			method: 'POST', headers: { 'Content-Type': 'application/json', origin },
 			body: JSON.stringify({ id, question }),
 		}));
-	return { db, provider, manage, ask, other, urls, serve };
+	return { db, provider, manage, ask, other, urls, serve, jobs };
 }
 
 test('a browser agent uses discovery, signed PAP and the published model once on either host', async () => {
@@ -62,6 +65,7 @@ test('a browser agent uses discovery, signed PAP and the published model once on
 		const result = await attempts.find(r => r.ok)!.json();
 		const run = await (await manage('status', start.id, host)).json();
 		assert.equal(run.state, 'answered');
+		assert.equal(run.via, 'browser');
 		assert.equal(run.receipt, result.receipt);
 		assert.match(result.receipt, /^[A-F0-9]{10}$/);
 		assert.equal(run.answer, 'Here is what the site says.');
@@ -112,4 +116,21 @@ test('a fallback is not reported as an AI receipt', async () => {
 	assert.equal(run.state, 'failed');
 	assert.equal(run.reason, 'answer');
 	assert.equal(run.receipt, undefined);
+});
+
+test('the owner can relay a question for a read-only chat using the same one-use test, visibly marked', async () => {
+	const { manage, ask, provider, jobs } = await fixture();
+	const { id } = await (await manage('start')).json();
+	const question = 'What options are available to my user?';
+	assert.equal((await manage('relay', id, SITE.domain, { question }, 'wrong')).status, 404);
+	assert.equal((await manage('relay', id, SITE.domain, { question: '' })).status, 400);
+	const run = await (await manage('relay', id, SITE.domain, { question })).json();
+	assert.equal(run.via, 'relay');
+	await Promise.all(jobs);
+	assert.equal((await ask(id)).status, 410);
+	const done = await (await manage('relay', id, SITE.domain, { question: 'A second question?' })).json();
+	assert.equal(done.via, 'relay');
+	assert.equal(done.state, 'answered');
+	assert.equal(done.question, question);
+	assert.equal(provider.calls.length, 1);
 });
