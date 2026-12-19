@@ -87,6 +87,10 @@ Set `DOORMAN_SITES` to a JSON array with one object per site. The fields are `Si
 
 A host that is not a site's `domain` and not in `DOORMAN_ALIASES` gets HTTP 404. A call whose `Origin` is not in `origins` gets HTTP 403.
 
+### Prompt caching
+
+Each chat request starts with the same instructions: the rules, the site's `instructions`, and the site information, byte for byte, so the provider can bill that start at its cached rate. What changes per conversation (which personal agent, the user's locale) comes after the site information, and on xAI and OpenAI the pages found for the latest question go in a system message after it. Long histories are cut in steps rather than one message at a time: website chat keeps up to 16 messages and moves its start by 6, personal agents keep up to 30 and move by 10. On xAI each conversation also sends `x-grok-conv-id`, so its requests reach the same cache: `web-` and an HMAC of the widget's random chat id (keyed with `VISITOR_SALT`) for website chat, `pap-` and a hash of the root conversation id for personal agents. Neither is anything the visitor typed. Voice is one long session and needs none of this.
+
 ### Voice providers
 
 Voice is off when `voice` is false, or when that provider's key is missing. The widget then has no microphone button.

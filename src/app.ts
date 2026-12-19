@@ -2,13 +2,13 @@
  * The HTTP service: for each site, its poppy.json, its Personal Agent Protocol endpoint, and the
  * website widget's chat, voice, and search endpoints, plus the script a site adds to load the widget.
  */
-import { createHash } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { Hono, type Context } from 'hono';
 import { PapError } from './core/errors.ts';
 import { AgentDirectory } from './core/agents.ts';
 import { SessionVerifier, type Session } from './core/session.ts';
-import { ChatBrain, type ChatMessage, type ChatTool } from './core/brain.ts';
+import { ChatBrain, chatWindow, type ChatMessage, type ChatTool } from './core/brain.ts';
 import { crawl, SiteKnowledge } from './core/knowledge.ts';
 import { Conversations, type Query } from './core/conversations.ts';
 import { BudgetedBrain, Limits, visitor } from './limits.ts';
@@ -34,6 +34,21 @@ export interface AppDeps {
 }
 
 const MAX_BODY = 262144;
+/** Website chat history: up to 16 messages, cut in steps of 6, as the widget's chatWindow() does. */
+const CHAT_HISTORY = 16;
+const CHAT_STEP = 6;
+
+/**
+ * The cache name for one website chat: a keyed hash of the widget's random chat id, so the
+ * provider never sees the visitor's own value. Empty when the widget sent no usable id.
+ */
+export function webConversation(siteId: string, chatId: string, salt: string | undefined): string {
+	if (!/^[A-Za-z0-9_-]{8,128}$/.test(chatId)) {
+		return '';
+	}
+	return 'web-' + createHmac('sha256', salt || 'doorman-ai').update(`${siteId}:${chatId}`).digest('hex').slice(0, 32);
+}
+
 const ENDPOINT = '/v1/conversations';
 
 /** Where the chat button sits. An empty or unknown value is the bottom-right corner. */
@@ -307,7 +322,13 @@ export function createApp(deps: AppDeps): Hono {
 		// inside a word, that word is dropped here, so a number or email cut in two can't pass as typed.
 		// A word that ends right at the cut is whole and stays.
 		const typed: string[] = [];
-		for (const m of list.slice(-12)) {
+		// The widget already cuts long chats in steps of 6 up to 16; cut the same way here, so each
+		// request repeats the one before it and the provider can read it from its cache.
+		const usable = list.slice(-40).filter((m) => {
+			const r = m !== null && typeof m === 'object' ? (m as { role?: unknown; content?: unknown }) : {};
+			return (r.role === 'user' || r.role === 'assistant') && typeof r.content === 'string' && r.content.trim() !== '';
+		});
+		for (const m of chatWindow(usable, CHAT_HISTORY, CHAT_STEP)) {
 			const role = m !== null && typeof m === 'object' ? (m as { role?: unknown }).role : null;
 			const content = m !== null && typeof m === 'object' && typeof (m as { content?: unknown }).content === 'string' ? ((m as { content: string }).content).trim() : '';
 			if ((role === 'user' || role === 'assistant') && content !== '') {
@@ -372,7 +393,7 @@ export function createApp(deps: AppDeps): Hono {
 		}
 		let reply = '';
 		try {
-			reply = (await s.budgeted.reply(messages, { channel: 'web', tools })).trim();
+			reply = (await s.budgeted.reply(messages, { channel: 'web', tools, conversation: webConversation(s.config.id, sessionId, env.VISITOR_SALT) })).trim();
 		} catch (e) {
 			console.error(e);
 		}
