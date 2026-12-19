@@ -116,7 +116,7 @@ npx vercel env add DOORMAN_SITES production    # paste the value when asked
 npx vercel env add DOORMAN_ALIASES production
 npx vercel env add VISITOR_SALT production
 npx vercel env add XAI_API_KEY production
-npx vercel env add DOORMAN_VOICE_PROVIDER production   # optional: xai or deepgram
+npx vercel env add DOORMAN_VOICE_PROVIDER production   # optional: xai, openai, gemini or deepgram
 npx vercel env add DEEPGRAM_API_KEY production         # only when voice uses Deepgram
 ```
 

@@ -138,7 +138,7 @@ Audio is 16-bit PCM at 24 kHz, which is what the widget records and plays. The a
 
 ## Lead capture
 
-Lead capture is on unless a site sets `"leads": { "enabled": false }`, which a site with order lookup must do. Chat and both voice providers (xAI and Deepgram) share the instruction: if the site's pages don't answer, or the visitor wants pricing, a demo, a custom request, a booking, a callback, or other help a person should handle, the assistant asks for an email, then calls `capture_lead`. It does not invent an email. In chat, the server also refuses an address that never appears in the visitor's own messages.
+Lead capture is on unless a site sets `"leads": { "enabled": false }`, which a site with order lookup must do. Chat and every voice provider (xAI, OpenAI, Gemini, and Deepgram) share the instruction: if the site's pages don't answer, or the visitor wants pricing, a demo, a custom request, a booking, a callback, or other help a person should handle, the assistant asks for an email, then calls `capture_lead`. It does not invent an email. In chat, the server also refuses an address that never appears in the visitor's own messages.
 
 Each lead is stored for that site: email, optional name and phone, a short summary, the page URL when it is one of the site's `origins` (query and fragment dropped), the channel (`chat` or `voice`), and the time. The daily tidy does not delete leads.
 
