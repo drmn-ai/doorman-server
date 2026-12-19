@@ -14,15 +14,15 @@ const knowledge = (pages: PageHit[] = PAGES): Knowledge => ({
 interface Sent {
 	url: string;
 	headers: Record<string, string>;
-	json: { messages: { role: string; content?: string | null }[] };
+	json: { reasoning_effort?: string; messages: { role: string; content?: string | null }[] };
 }
 
-function brain(base_url = 'https://api.x.ai/v1', pages: PageHit[] = PAGES) {
+function brain(base_url = 'https://api.x.ai/v1', pages: PageHit[] = PAGES, model = 'grok-4.7') {
 	const sent: Sent[] = [];
 	const settings: BrainSettings = {
 		base_url,
 		api_key: 'test-key',
-		model: 'grok-4.7',
+		model,
 		site_name: 'Example',
 		instructions: 'Be George, the doorman. Keep it warm.',
 		assistant_name: 'George',
@@ -146,4 +146,58 @@ test('website chat sends its hashed conversation name to xAI and cuts long chats
 		starts.push(String(sent[0].json.messages.find((m) => m.role === 'user')?.content));
 	}
 	assert.deepEqual(starts, ['message 49', 'message 49', 'message 49'], 'the window stays put between steps, however long the history');
+});
+
+test('chat sends the provider-specific token cap and effort policy', async () => {
+	for (const [host, model, effort] of [
+		['api.openai.com', 'gpt-5.4-mini', 'low'],
+		['api.openai.com', 'gpt-4.1', undefined],
+		['generativelanguage.googleapis.com', 'gemini-3-flash-preview', 'low'],
+		['generativelanguage.googleapis.com', 'gemini-2.5-flash', undefined],
+		['example.com', 'gpt-5.5', undefined],
+	] as const) {
+		const { chat, sent } = brain(`https://${host}/v1`, [], model);
+		await chat.reply([{ role: 'user', content: 'Hello' }], { channel: 'web' });
+		const body = sent[0].json as Record<string, unknown>;
+		assert.equal(body.reasoning_effort, effort, model);
+		assert.equal(body[host === 'api.openai.com' ? 'max_completion_tokens' : 'max_tokens'], 200, model);
+	}
+});
+
+const lookup = { name: 'lookup', description: 'lookup', parameters: {}, call: async () => 'found' };
+
+test('a rejected effort setting stays off through tool execution and resets for the next reply', async () => {
+	const sent: Record<string, unknown>[] = [];
+	const chat = new ChatBrain(knowledge(), {
+		base_url: 'https://api.openai.com/v1', api_key: 'test', model: 'gpt-5.5',
+		site_name: 'Example', instructions: '', assistant_name: '', max_reply_tokens: 200, leads: false,
+	}, async (_url, _headers, json) => {
+		sent.push(structuredClone(json) as Record<string, unknown>);
+		if (sent.length === 1) return { status: 400, headers: new Headers(), body: '{}' };
+		const message = sent.length === 2
+			? { tool_calls: [{ id: '1', type: 'function', function: { name: 'lookup', arguments: '{}' } }] }
+			: { content: 'Done' };
+		return { status: 200, headers: new Headers(), body: JSON.stringify({ choices: [{ message }] }) };
+	});
+	const ask = () => chat.reply([{ role: 'user', content: 'Search' }], { channel: 'web', tools: [lookup] });
+	assert.equal(await ask(), 'Done');
+	const { reasoning_effort, ...rest } = sent[0];
+	assert.equal(reasoning_effort, 'low');
+	assert.equal(rest.max_completion_tokens, 200);
+	assert.equal(rest.tool_choice, 'auto');
+	assert.ok(Array.isArray(rest.tools));
+	assert.deepEqual(sent[1], rest);
+	assert.deepEqual(sent[2].tools, rest.tools);
+	assert.equal(sent[2].max_completion_tokens, 200);
+	assert.equal('reasoning_effort' in sent[2], false);
+	assert.deepEqual((sent[2].messages as unknown[]).at(-1), { role: 'tool', tool_call_id: '1', content: 'found' });
+	await ask();
+	assert.equal(sent[3].reasoning_effort, 'low');
+});
+
+test('Luna uses none for function calling and low for plain chat', async () => {
+	const { chat, sent } = brain('https://api.openai.com/v1', [], 'gpt-6-luna');
+	await chat.reply([], { channel: 'web', tools: [lookup] });
+	await chat.reply([], { channel: 'web' });
+	assert.deepEqual(sent.map(({ json }) => json.reasoning_effort), ['none', 'low']);
 });

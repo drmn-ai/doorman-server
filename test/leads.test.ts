@@ -115,15 +115,16 @@ test('the chat brain runs capture_lead and tells the visitor what the tool said'
 	assert.doesNotMatch(seen.toolResult, /owner@/);
 });
 
-test('a provider that rejects tools still gets an answer', async () => {
+test('persistent HTTP 400 fails after one retry without dropping tools or the cap', async () => {
 	let calls = 0;
 	const post = async (_url: string, _headers: Record<string, string>, json: unknown): Promise<HttpResponse> => {
 		calls++;
-		const body = json as { tools?: unknown };
-		if (body.tools) {
-			return { status: 400, headers: new Headers(), body: '{"error":"tools"}' };
-		}
-		return { status: 200, headers: new Headers(), body: JSON.stringify({ choices: [{ message: { content: 'From the pages.' } }] }) };
+		const body = json as Record<string, unknown>;
+		assert.ok(body.tools);
+		assert.equal(body.tool_choice, 'auto');
+		assert.equal(body.max_tokens, 100);
+		assert.equal(body.reasoning_effort, calls === 1 ? 'low' : undefined);
+		return { status: 400, headers: new Headers(), body: '{"error":"tools"}' };
 	};
 	const chat = new ChatBrain(knowledge, {
 		base_url: 'https://api.x.ai/v1',
@@ -135,11 +136,10 @@ test('a provider that rejects tools still gets an answer', async () => {
 		max_reply_tokens: 100,
 		leads: true,
 	}, post);
-	const reply = await chat.reply([{ role: 'user', content: 'Hours?' }], {
+	await assert.rejects(chat.reply([{ role: 'user', content: 'Hours?' }], {
 		channel: 'web',
 		tools: [{ name: 'capture_lead', description: 'capture', parameters: {}, call: async () => '{}' }],
-	});
-	assert.equal(reply, 'From the pages.');
+	}), /returned 400/);
 	assert.equal(calls, 2);
 });
 

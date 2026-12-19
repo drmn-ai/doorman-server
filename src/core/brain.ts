@@ -87,6 +87,11 @@ export class ChatBrain implements Brain {
 		const tools = context.tools ?? [];
 		const apiMessages: ApiMessage[] = await this.messages(messages, context, await this.knowledge.search(last, 4));
 		const cache = this.cacheHeaders(context);
+		const limits = this.limits();
+		if (tools.length && this.host() === 'api.openai.com' && /^gpt-6-luna(?:-|$)/i.test(this.settings.model)) {
+			// Luna requires explicit none for Chat Completions function calling.
+			limits.reasoning_effort = 'none';
+		}
 		const toolFields = tools.length === 0 ? {} : {
 			tools: tools.map((tool) => ({
 				type: 'function',
@@ -97,7 +102,7 @@ export class ChatBrain implements Brain {
 		let savedMessage = '';
 		for (let round = 0; round < 4; round++) {
 			const withTools = round < 3 ? toolFields : {};
-			const turn = await this.complete(apiMessages, withTools, round === 0, cache);
+			const turn = await this.complete(apiMessages, withTools, limits, cache);
 			if (turn.kind === 'text') {
 				return turn.cut && turn.body !== '' ? `${turn.body} …` : turn.body;
 			}
@@ -120,19 +125,15 @@ export class ChatBrain implements Brain {
 		return savedMessage;
 	}
 
-	/**
-	 * One completion. On the first round, a provider that rejects the length cap or the tools gets
-	 * a second try without those fields. Later rounds already contain tool results, so they are not retried that way.
-	 */
-	private async complete(messages: ApiMessage[], extra: Record<string, unknown>, retryBare: boolean, cache: Record<string, string> = {}): Promise<Completion> {
-		const payload = { model: this.settings.model, messages };
-		const limits = this.limits();
+	private async complete(messages: ApiMessage[], extra: Record<string, unknown>, limits: Record<string, unknown>, cache: Record<string, string> = {}): Promise<Completion> {
+		const payload = { model: this.settings.model, messages, ...extra };
 		const url = this.settings.base_url.replace(/\/+$/, '') + '/chat/completions';
 		const headers = { Authorization: `Bearer ${this.settings.api_key}`, ...cache };
-		let response = await this.post(url, headers, { ...payload, ...limits, ...extra });
-		const optional = Object.keys(limits).length + Object.keys(extra).length > 0;
-		if (retryBare && optional && response !== null && response.status === 400) {
-			response = await this.post(url, headers, payload);
+		let response = await this.post(url, headers, { ...payload, ...limits });
+		// Keep the cap and tool definitions. Remember the fallback only for this reply.
+		if (response?.status === 400 && limits.reasoning_effort === 'low') {
+			delete limits.reasoning_effort;
+			response = await this.post(url, headers, { ...payload, ...limits });
 		}
 		if (response === null || response.status !== 200) {
 			return { kind: 'failed', status: response?.status ?? 'no response' };
