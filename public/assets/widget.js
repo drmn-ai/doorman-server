@@ -26,6 +26,11 @@
 	const OPEN_AFTER = 1200;
 	const OPEN_WAIT = 10000;
 	const POSITIONS = [ 'bottom-right', 'bottom-left', 'bottom-center', 'middle-right', 'middle-left' ];
+	// The invite bubble: how long its text may be, the longest wait before it shows, and the
+	// sessionStorage key that keeps it to once per visit, one per site (two sites can share an origin).
+	const INVITE_MAX = 160;
+	const INVITE_MAX_DELAY = 120;
+	const INVITE_KEY = 'doorman-ai-invite:' + ( cfg.rest || '' );
 	const position = POSITIONS.indexOf( cfg.position ) === -1 ? 'bottom-right' : cfg.position;
 
 	const css = `
@@ -46,6 +51,26 @@ button:focus-visible, textarea:focus-visible { outline: 2px solid var(--fd); out
 :host(.middle-left) .wrap { display: flex; flex-direction: row-reverse; align-items: center; }
 :host(.middle-right) .launch, :host(.middle-left) .launch { margin-left: 0; margin-right: 0; flex: none; }
 .launch svg { width: 26px; height: 26px; }
+/* The invite bubble sits just above the button (68px: the 56px button and a 12px gap), or beside it in the middle. */
+.invite { position: absolute; right: 0; bottom: 68px; display: none; align-items: flex-start; gap: 6px;
+	width: max-content; max-width: min(280px, calc(100vw - 40px)); }
+.invite.on { display: flex; }
+.open .invite { display: none; }
+.invite .say { flex: 1; min-width: 0; text-align: left; background: #fff; color: #111827; padding: 11px 14px;
+	border: 1px solid #e5e7eb; border-radius: 16px; border-bottom-right-radius: 4px; box-shadow: 0 8px 28px rgba(0,0,0,.18);
+	white-space: pre-wrap; overflow-wrap: anywhere; }
+.invite .say:hover { border-color: var(--fd); }
+.invite .nope { flex: none; width: 24px; height: 24px; border-radius: 50%; background: #fff; color: #4b5563;
+	font-size: 16px; line-height: 1; box-shadow: 0 2px 8px rgba(0,0,0,.18); }
+.invite button:focus-visible { outline: 2px solid var(--fd); outline-offset: 2px; }
+:host(.bottom-left) .invite { right: auto; left: 0; flex-direction: row-reverse; }
+:host(.bottom-left) .invite .say { border-bottom-right-radius: 16px; border-bottom-left-radius: 4px; }
+:host(.bottom-center) .invite { right: auto; left: 50%; transform: translateX(-50%); }
+:host(.bottom-center) .invite .say { border-bottom-right-radius: 16px; }
+:host(.middle-right) .invite { bottom: auto; top: 50%; right: 68px; transform: translateY(-50%); }
+:host(.middle-right) .invite .say { border-bottom-right-radius: 16px; border-top-right-radius: 4px; }
+:host(.middle-left) .invite { bottom: auto; top: 50%; right: auto; left: 68px; transform: translateY(-50%); flex-direction: row-reverse; }
+:host(.middle-left) .invite .say { border-bottom-right-radius: 16px; border-top-left-radius: 4px; }
 .panel { display: none; flex-direction: column; width: min(380px, calc(100vw - 40px));
 	height: min(560px, calc(100vh - 110px)); margin-bottom: 12px; background: #fff; border-radius: 16px;
 	box-shadow: 0 12px 40px rgba(0,0,0,.24); overflow: hidden; }
@@ -101,9 +126,14 @@ form svg { width: 18px; height: 18px; }
 		width: min(380px, calc(100vw - 40px)); height: min(560px, calc(100vh - 110px)); margin: 0 0 12px; }
 	:host(.middle-right) .launch { margin-left: auto; }
 	:host(.middle-left) .launch { margin-left: 0; margin-right: auto; }
+	:host(.middle-right) .invite { top: auto; bottom: 68px; right: 0; transform: none; }
+	:host(.middle-left) .invite { top: auto; bottom: 68px; left: 0; transform: none; }
+	:host(.middle-right) .invite .say { border-top-right-radius: 16px; border-bottom-right-radius: 4px; }
+	:host(.middle-left) .invite .say { border-top-left-radius: 16px; border-bottom-left-radius: 4px; }
 }
-@media (prefers-reduced-motion: no-preference) { .panel { animation: fd-in .16s ease-out; } }
+@media (prefers-reduced-motion: no-preference) { .panel { animation: fd-in .16s ease-out; } .invite.on { animation: fd-pop .24s ease-out; } }
 @keyframes fd-in { from { opacity: 0; transform: translateY(8px); } }
+@keyframes fd-pop { from { opacity: 0; } }
 `;
 	const icon = {
 		chat: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/></svg>',
@@ -127,6 +157,7 @@ form svg { width: 18px; height: 18px; }
 			${ cfg.chat ? `<button type="submit">${ esc( t.send ) }</button>` : '' }
 		</form>
 	</section>
+	<div class="invite" aria-live="polite"><button type="button" class="say"></button><button type="button" class="nope" aria-label="${ esc( t.dismiss || t.close ) }">&times;</button></div>
 	<button type="button" class="launch" aria-label="${ esc( t.open ) }" aria-expanded="false">${ icon.chat }</button>
 </div>`;
 			this.wrap = root.querySelector( '.wrap' );
@@ -144,6 +175,7 @@ form svg { width: 18px; height: 18px; }
 				this.wrap.classList.toggle( 'open', open );
 				launch.setAttribute( 'aria-expanded', String( open ) );
 				if ( open ) {
+					this.dropInvite();
 					if ( ! this.log.children.length ) {
 						this.add( 'bot', t.greeting );
 					}
@@ -240,6 +272,36 @@ form svg { width: 18px; height: 18px; }
 					history.replaceState( null, '', location.pathname + location.search + '#doorman-chat' );
 					this.ask( arrival );
 				}
+			}
+
+			// The invite: a short line next to the button a few seconds after the visitor arrives,
+			// once per visit (per browser tab), and never while the chat is open.
+			this.invite = root.querySelector( '.invite' );
+			this.invite.querySelector( '.say' ).addEventListener( 'click', () => toggle( true ) );
+			this.invite.querySelector( '.nope' ).addEventListener( 'click', () => { this.dropInvite(); launch.focus(); } );
+			const invite = inviteSettings( cfg.invite );
+			if ( invite && ! this.wrap.classList.contains( 'open' ) && ! inviteSeen() ) {
+				this.inviteTimer = setTimeout( () => {
+					this.inviteTimer = null;
+					if ( this.wrap.classList.contains( 'open' ) || inviteSeen() ) {
+						return;
+					}
+					markInviteSeen();
+					this.invite.querySelector( '.say' ).textContent = invite.text;
+					this.invite.classList.add( 'on' );
+				}, invite.delay * 1000 );
+			}
+		}
+
+		/** Hides the invite for the rest of the visit. */
+		dropInvite() {
+			if ( this.inviteTimer ) {
+				clearTimeout( this.inviteTimer );
+				this.inviteTimer = null;
+			}
+			markInviteSeen();
+			if ( this.invite ) {
+				this.invite.classList.remove( 'on' );
 			}
 		}
 
@@ -2268,6 +2330,35 @@ form svg { width: 18px; height: 18px; }
 			return u.protocol === 'https:' && ! u.username && ! u.password ? u.href : '';
 		} catch ( e ) {
 			return '';
+		}
+	}
+
+	// The site's invite settings, tidied: { text, delay } in seconds, or null when the invite is off.
+	function inviteSettings( value ) {
+		if ( ! value || typeof value !== 'object' || typeof value.text !== 'string' ) {
+			return null;
+		}
+		// Array.from counts characters, not UTF-16 units, so an emoji is never cut in half.
+		const text = Array.from( value.text.replace( /\s+/g, ' ' ).trim() ).slice( 0, INVITE_MAX ).join( '' );
+		if ( ! text ) {
+			return null;
+		}
+		const delay = Number( value.delay );
+		return { text, delay: Number.isFinite( delay ) ? Math.min( INVITE_MAX_DELAY, Math.max( 0, delay ) ) : 5 };
+	}
+	// True once this visit has seen the invite. Without sessionStorage (blocked cookies), every page shows it once.
+	function inviteSeen() {
+		try {
+			return window.sessionStorage.getItem( INVITE_KEY ) === '1';
+		} catch ( err ) {
+			return false;
+		}
+	}
+	function markInviteSeen() {
+		try {
+			window.sessionStorage.setItem( INVITE_KEY, '1' );
+		} catch ( err ) {
+			// Storage is off: the invite can show again on the next page.
 		}
 	}
 
