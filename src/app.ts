@@ -2,6 +2,7 @@
  * The HTTP service: for each site, its poppy.json, its Personal Agent Protocol endpoint, and the
  * website widget's chat, voice, and search endpoints, plus the script a site adds to load the widget.
  */
+import { createConsole } from './console.ts';
 import { createHash, createHmac } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { Hono, type Context } from 'hono';
@@ -140,9 +141,10 @@ function audiences(config: SiteConfig): string[] {
 export function createApp(deps: AppDeps): Hono {
 	const env = deps.env ?? process.env;
 	const agents = new AgentDirectory(deps.cache, deps.get);
-	const built = new Map<string, Site>();
+	const controls = createConsole(deps.db, deps.sites, env);
+	const built = new Map<string, { revision: number; site: Site }>();
 
-	function site(host: string): Site | null {
+	async function site(host: string): Promise<Site | null> {
 		const h = host.toLowerCase();
 		let config = siteForHost(deps.sites, h);
 		if (config === null && deps.aliases?.[h] !== undefined) {
@@ -152,9 +154,11 @@ export function createApp(deps: AppDeps): Hono {
 		if (config === null) {
 			return null;
 		}
+		const active = await controls.config(config);
+		config = active.config;
 		const cached = built.get(config.domain);
-		if (cached) {
-			return cached;
+		if (cached?.revision === active.revision) {
+			return cached.site;
 		}
 		const apiKey = env[config.ai.api_key_env] ?? '';
 		const knowledge = new SiteKnowledge(deps.db, config.id, config.name, config.website, { about: config.about, skip_pages: config.skip_pages });
@@ -187,14 +191,16 @@ export function createApp(deps: AppDeps): Hono {
 				history: 30,
 			}),
 		};
-		built.set(config.domain, made);
+		built.set(config.domain, { revision: active.revision, site: made });
 		return made;
 	}
 
 	const app = new Hono();
 
+	app.all('/v1/console', (c) => controls.handle(c.req.raw, c.req.header('host')?.toLowerCase() ?? ''));
+
 	app.use('*', async (c, next) => {
-		const s = site(c.req.header('host') ?? '');
+		const s = await site(c.req.header('host') ?? '');
 		if (s === null) {
 			return c.text('Not found.', 404, { 'Cache-Control': 'no-store' });
 		}
@@ -205,7 +211,11 @@ export function createApp(deps: AppDeps): Hono {
 				await crawl(deps.db, s.config.id, s.config.website, deps.get, { about: s.config.about, skip_pages: s.config.skip_pages });
 			});
 		}
-		return next();
+		await next();
+		if (controls.managed.has(s.config.id) && c.req.method === 'POST' && c.res.ok) {
+			const kind = c.req.path === '/v1/chat' ? 'chat' : c.req.path === '/v1/voice/session' ? 'voice' : null;
+			if (kind) deps.defer(() => controls.record(s.config.id, kind));
+		}
 	});
 
 	const current = (c: Context): Site => c.get('site' as never) as Site;

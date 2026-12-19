@@ -385,3 +385,13 @@ Expect:
 **Showing things on the page.** The widget sends `page_actions`, a list of `{ "id", "label" }` for the sections, tabs and links to the site's other pages that it found on the visitor's page (40 at most). The chat model then gets a `show_on_page` tool with those ids. When it uses one, the reply carries `"actions": [{ "type": "show", "target": "/docs/wix" }]` and the widget scrolls there, switches the tab, or shows the link. During a voice call the widget adds the same tool to the session itself. How a site names its own targets is in the plugin's `docs/show-on-page.md`.
 
 Do not call `/v1/voice/session` in a loop, and do not print a voice token. An xAI or OpenAI voice token lasts about 120 seconds. A Gemini token starts one session within a minute. A Deepgram token lasts about 30 seconds and is only for opening the socket; the call keeps going after it expires.
+
+### Optional hosted console
+
+The server can expose site settings and aggregate activity to a trusted server-side console. This is disabled by default. Set `DOORMAN_CONTROL_HOSTS` to the comma-separated list of managed agent domains, with the management host first. Set `DOORMAN_CONTROL_KEY` to a dedicated random secret of at least 32 bytes on the server and the trusted console. Never put this value in a client bundle, embed code or a URL.
+
+The console calls `GET /v1/console?site=<agent-domain>` on the first managed host over HTTPS with a Bearer credential. The response includes site copy, instructions, channel switches, usage caps and aggregate activity. Only allow trusted operators to access this information. It excludes provider credentials, lead contact information and conversation bodies.
+
+Writes require `DOORMAN_PUBLISH=enabled`. A JSON POST containing the current `revision` and a `changes` object applies validated fields to one site. A stale revision returns 409. Settings are stored separately in Postgres. Restoring a field to its deployment value removes the override. Updated settings propagate to running instances in about ten seconds. Agent discovery documents can be cached for five minutes. Disabling publishing keeps existing overrides. Removing a site from management reverts that site to its environment configuration.
+
+Managed sites count successful website chat responses and voice session grants in daily UTC buckets from activation. Reporting also uses current limit counters, existing agent conversation and lead totals, and the latest page index. No new visitor identifiers or transcripts are collected.

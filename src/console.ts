@@ -1,0 +1,233 @@
+/**
+ * Optional management API for hosted sites. The private admin calls this from its
+ * server, never from a widget. Only presentation, instructions, switches and
+ * bounded usage settings may be changed. No provider keys, URLs or contact data.
+ */
+import { timingSafeEqual } from 'node:crypto';
+import { now, type Db } from './store.ts';
+import { WIDGET_POSITIONS, type SiteConfig } from './sites.ts';
+
+type Env = Record<string, string | undefined>;
+type Fields = Record<string, string | number | boolean>;
+type Revision = { revision: number; changes: Fields; updated: number };
+
+const lengths: Record<string, number> = {
+	assistant_name: 80,
+	title: 120,
+	subtitle: 220,
+	greeting: 800,
+	description: 1200,
+	instructions: 8000,
+	about: 8000,
+	invite_text: 160,
+	unavailable: 500,
+	no_person: 500,
+};
+
+function defaults(s: SiteConfig, env: Env): Fields {
+	return {
+		assistant_name: s.assistant_name,
+		instructions: s.instructions,
+		about: s.about,
+		description: s.description,
+		title: s.text.title,
+		subtitle: s.text.subtitle,
+		greeting: s.text.greeting,
+		unavailable: s.text.unavailable,
+		no_person: s.text.no_person,
+		chat: s.chat,
+		voice: s.voice,
+		agents: s.agents,
+		leads: s.leads.enabled,
+		position: s.position || env.DOORMAN_POSITION || 'bottom-right',
+		color: s.color,
+		invite_enabled: s.invite.enabled,
+		invite_text: s.invite.text,
+		invite_delay: s.invite.delay,
+		daily_replies: s.limits.daily_replies,
+		daily_voice: s.limits.daily_voice,
+		voice_minutes: s.limits.voice_minutes,
+	};
+}
+
+function valid(s: SiteConfig, base: Fields, key: string, value: unknown): boolean {
+	if (!Object.hasOwn(base, key) || typeof base[key] !== typeof value) return false;
+	if (value === base[key]) return true;
+	if (typeof value === 'boolean') return key !== 'leads' || !value || !s.orders.url;
+	if (typeof value === 'number')
+		return (
+			Number.isInteger(value) &&
+			(key === 'invite_delay' ? value >= 0 && value <= 120 : value >= 1 && value <= Number(base[key]))
+		);
+	if (typeof value !== 'string' || value.includes('\0')) return false;
+	if (key === 'color') return /^#[0-9a-f]{6}$/i.test(value);
+	if (key === 'position') return WIDGET_POSITIONS.some((p) => p === value);
+	return (
+		[...value].length <= lengths[key] &&
+		(['assistant_name', 'instructions', 'about', 'subtitle'].includes(key) || value.trim().length > 0)
+	);
+}
+
+function apply(s: SiteConfig, base: Fields, changes: Fields): SiteConfig {
+	const result = structuredClone(s);
+	for (const [key, value] of Object.entries(changes)) {
+		if (!valid(s, base, key, value)) continue;
+		switch (key) {
+			case 'title':
+			case 'subtitle':
+			case 'greeting':
+			case 'unavailable':
+			case 'no_person':
+				result.text[key] = String(value);
+				break;
+			case 'daily_voice':
+			case 'daily_replies':
+			case 'voice_minutes':
+				result.limits[key] = Number(value);
+				break;
+			case 'invite_text':
+				result.invite.text = String(value);
+				break;
+			case 'invite_delay':
+				result.invite.delay = Number(value);
+				break;
+			case 'invite_enabled':
+				result.invite.enabled = Boolean(value);
+				break;
+			case 'leads':
+				result.leads.enabled = Boolean(value);
+				break;
+			case 'chat':
+			case 'voice':
+			case 'agents':
+				result[key] = Boolean(value);
+				break;
+			case 'instructions':
+			case 'about':
+			case 'assistant_name':
+			case 'description':
+			case 'color':
+			case 'position':
+				result[key] = String(value);
+				break;
+		}
+	}
+	return result;
+}
+
+function reply(status: number, data: unknown) {
+	return Response.json(data, {
+		status,
+		headers: { 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff' },
+	});
+}
+
+async function usage(db: Db, site: string) {
+	const today = Math.floor(now() / 86400);
+	const start = (today - 29) * 86400;
+	const date = new Date(today * 86400000).toISOString().slice(0, 10).replaceAll('-', '');
+	const counters = ['replies', 'voice'].map((bucket) => 'lim_' + site + '_' + bucket + '_' + date + '_' + today);
+	const [rows, pages, limits] = await Promise.all([
+		db.all(
+			`SELECT created_at / 86400 AS day, 'agents' AS kind, count(*)::int AS total FROM conversations WHERE site=? AND created_at>=? GROUP BY 1
+    UNION ALL SELECT created_at / 86400, 'leads', count(*)::int FROM leads WHERE site=? AND created_at>=? GROUP BY 1
+    UNION ALL SELECT day,kind,total FROM doorman_daily WHERE site=? AND day>=?`,
+			[site, start, site, start, site, today - 29],
+		),
+		db.all('SELECT count(*)::int AS pages, max(fetched_at) AS fetched FROM pages WHERE site=?', [site]),
+		db.all('SELECT k,v FROM kv WHERE k IN (?,?) AND expires>?', [...counters, now()]),
+	]);
+	const [replies, voice] = counters.map((k) => Number(limits.find((r) => r.k === k)?.v ?? 0));
+	return { today, rows, pages: pages[0].pages, fetched: pages[0].fetched, replies, voice };
+}
+
+export function createConsole(db: Db, sites: SiteConfig[], env: Env) {
+	const key = env.DOORMAN_CONTROL_KEY?.trim() ?? '';
+	const hosts = (env.DOORMAN_CONTROL_HOSTS ?? '').split(',').map((h) => h.trim());
+	const managed = new Set(sites.filter((s) => key.length >= 32 && hosts.includes(s.domain)).map((s) => s.id));
+	const cache = new Map<string, { expires: number; row: Revision }>();
+	async function read(s: SiteConfig, fresh = false): Promise<Revision> {
+		const cached = cache.get(s.id);
+		if (!fresh && cached && cached.expires > Date.now()) return cached.row;
+		const rows = await db.all('SELECT revision,changes,updated FROM doorman_settings WHERE site=?', [s.id]);
+		const row = rows.length ? (rows[0] as Revision) : { revision: 0, changes: {}, updated: 0 };
+		cache.set(s.id, { expires: Date.now() + 10000, row });
+		return row;
+	}
+	async function handle(request: Request, host: string): Promise<Response> {
+		const target = new URL(request.url).searchParams.get('site') ?? host;
+		const site = sites.find((s) => s.domain === target);
+		if (host !== hosts[0]) return reply(404, { error: 'Not found' });
+		const supplied = Buffer.from(request.headers.get('authorization') ?? '');
+		const expected = Buffer.from('Bearer ' + key);
+		if (!site || !managed.has(site.id) || supplied.length !== expected.length || !timingSafeEqual(supplied, expected))
+			return reply(404, { error: 'Not found' });
+		const base = defaults(site, env);
+		const current = await read(site, true);
+		if (request.method === 'GET') {
+			const effective = apply(site, base, current.changes);
+			return reply(200, {
+				domain: site.domain,
+				name: site.name,
+				website: site.website,
+				model: site.ai.model,
+				voiceProvider: site.voice_provider,
+				orderLookup: Boolean(site.orders.url),
+				revision: current.revision,
+				updated: current.updated,
+				settings: defaults(effective, env),
+				defaults: base,
+				usage: await usage(db, site.id),
+			});
+		}
+		if (env.DOORMAN_PUBLISH !== 'enabled') return reply(403, { error: 'Read only' });
+		if (request.method !== 'POST' || !request.headers.get('content-type')?.startsWith('application/json'))
+			return reply(405, { error: 'Expected JSON POST' });
+		const raw = await request.text();
+		if (Buffer.byteLength(raw) > 65536) return reply(413, { error: 'Too large' });
+		let data;
+		try {
+			data = JSON.parse(raw);
+		} catch {
+			return reply(400, { error: 'Invalid JSON' });
+		}
+		const edits = data?.changes;
+		if (!edits || typeof edits !== 'object' || Array.isArray(edits) || !Object.keys(edits).length)
+			return reply(400, { error: 'No edits' });
+		const conflict = () => reply(409, { error: 'Settings changed. Reload before publishing.' });
+		if (data.revision !== current.revision) return conflict();
+		const changes = { ...current.changes };
+		for (const [field, value] of Object.entries(edits)) {
+			if (!valid(site, base, field, value)) return reply(400, { error: 'Invalid setting', field });
+			if (value === base[field]) delete changes[field];
+			else changes[field] = value as Fields[string];
+		}
+		const updated = now();
+		const count =
+			current.revision === 0
+				? await db.run(
+						'INSERT INTO doorman_settings (site,revision,changes,updated) VALUES (?,1,(?::text)::jsonb,?) ON CONFLICT (site) DO NOTHING',
+						[site.id, JSON.stringify(changes), updated],
+					)
+				: await db.run(
+						'UPDATE doorman_settings SET revision=revision+1,changes=(?::text)::jsonb,updated=? WHERE site=? AND revision=?',
+						[JSON.stringify(changes), updated, site.id, current.revision],
+					);
+		if (count !== 1) return conflict();
+		cache.delete(site.id);
+		return reply(200, { revision: current.revision + 1, updated, settings: defaults(apply(site, base, changes), env) });
+	}
+	async function config(s: SiteConfig) {
+		if (!managed.has(s.id)) return { revision: 0, config: s };
+		const row = await read(s);
+		return { revision: row.revision, config: row.revision ? apply(s, defaults(s, env), row.changes) : s };
+	}
+	async function record(site: string, kind: 'chat' | 'voice') {
+		await db.run(
+			`INSERT INTO doorman_daily (site,day,kind,total) VALUES (?,?,?,1)
+    ON CONFLICT(site,day,kind) DO UPDATE SET total=doorman_daily.total+1`,
+			[site, Math.floor(now() / 86400), kind],
+		);
+	}
+	return { handle, config, record, managed };
+}

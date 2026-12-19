@@ -24,6 +24,11 @@ export interface Cache {
 }
 
 export const SCHEMA = [
+	`CREATE TABLE IF NOT EXISTS doorman_settings (
+		site text PRIMARY KEY, revision integer NOT NULL, changes jsonb NOT NULL, updated bigint NOT NULL)`,
+	`CREATE TABLE IF NOT EXISTS doorman_daily (
+		site text NOT NULL, day integer NOT NULL, kind text NOT NULL, total integer NOT NULL,
+		PRIMARY KEY (site, day, kind))`,
 	`CREATE TABLE IF NOT EXISTS sessions (
 		skey text PRIMARY KEY, site text NOT NULL, client_id text NOT NULL, sub text NOT NULL,
 		agent_id text NOT NULL DEFAULT '', ended smallint NOT NULL DEFAULT 0, created_at bigint NOT NULL)`,
