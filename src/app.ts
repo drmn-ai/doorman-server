@@ -337,7 +337,10 @@ export function createApp(deps: AppDeps): Hono {
 				const chars = [...content];
 				const kept = chars.slice(0, 2000).join('');
 				messages.push({ role, content: kept });
-				if (role === 'user') {
+				// A line heard on a voice call stays in the conversation, but it wasn't typed: an email or
+				// order number in it can't pass the checks that ask for typed details.
+				const spoken = (m as { spoken?: unknown }).spoken === true;
+				if (role === 'user' && !spoken) {
 					typed.push(chars.length > 2000 && /\S/.test(chars[2000]) ? kept.slice(0, lastSpace(kept) + 1) : kept);
 				}
 			}
@@ -424,8 +427,20 @@ export function createApp(deps: AppDeps): Hono {
 		if (!isRealtimeProvider(provider)) {
 			return '';
 		}
+		if (provider === 'xai' && xaiStandIn(s)) {
+			return s.apiKey.trim();
+		}
 		const name = voiceKeyEnv(provider, s.config.ai.base_url, s.config.ai.api_key_env, s.config.ai.voice_key_env);
-		return name === s.config.ai.api_key_env ? s.apiKey : (env[name] ?? '').trim();
+		return (name === s.config.ai.api_key_env ? s.apiKey : env[name] ?? '').trim();
+	}
+
+	/**
+	 * True when a local run points chat at a stand-in with DOORMAN_AI_BASE_URL. xAI voice then goes to
+	 * that stand-in with the chat key, as before, instead of to api.x.ai.
+	 */
+	function xaiStandIn(s: Site): boolean {
+		const standIn = (env.DOORMAN_AI_BASE_URL ?? '').trim();
+		return standIn !== '' && s.config.ai.base_url === standIn;
 	}
 
 	/** True when this site's voice provider has a key. The Deepgram key is never the chat key. */
@@ -517,7 +532,7 @@ export function createApp(deps: AppDeps): Hono {
 			provider,
 			apiKey: voiceKey(s),
 			// xAI voice uses the chat address when chat is on xAI too, and xAI's own otherwise.
-			baseUrl: hostOf(s.config.ai.base_url) === 'api.x.ai' ? s.config.ai.base_url : 'https://api.x.ai/v1',
+			baseUrl: hostOf(s.config.ai.base_url) === 'api.x.ai' || xaiStandIn(s) ? s.config.ai.base_url : 'https://api.x.ai/v1',
 			model: s.config.ai.voice_model,
 			voice: s.config.ai.voice_name,
 			instructions,

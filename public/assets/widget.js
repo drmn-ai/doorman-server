@@ -7,6 +7,8 @@
 	}
 	const t = cfg.text;
 	const RATE = 24000;
+	// How long an OpenAI or Gemini call may take to connect before the widget gives up and frees the microphone.
+	const CONNECT_WAIT = 20000;
 	// After the doorman hangs up with end_call: how long it stays quiet before the call ends, and how
 	// long the widget waits at most for a goodbye it asked for.
 	const HANG_UP_AFTER = 3000;
@@ -436,6 +438,10 @@ form svg { width: 18px; height: 18px; }
 		/** Stops a call the visitor already left, without touching a newer one. */
 		dropCall( call ) {
 			clearTimeout( call.timer );
+			clearTimeout( call.startup );
+			if ( call.abort ) {
+				try { call.abort.abort(); } catch ( err ) {}
+			}
 			clearInterval( call.keepAlive );
 			this.cancelHangUp( call );
 			if ( call.ws && call.ws.readyState < 2 ) {
@@ -518,6 +524,7 @@ form svg { width: 18px; height: 18px; }
 				status.textContent = t.error;
 				return this.endCall( true );
 			}
+			this.connectDeadline( call, status );
 			const pc = ( call.pc = new RTCPeerConnection() );
 			const audio = ( call.audio = document.createElement( 'audio' ) );
 			audio.autoplay = true;
@@ -534,6 +541,7 @@ form svg { width: 18px; height: 18px; }
 				if ( call.recap ) {
 					dc.send( JSON.stringify( { type: 'response.create' } ) );
 				}
+				clearTimeout( call.startup );
 				status.textContent = t.listening;
 				this.flushQueued( call );
 				call.timer = setTimeout( () => { if ( this.call === call ) { this.endCall(); } }, data.max_seconds * 1000 );
@@ -547,10 +555,12 @@ form svg { width: 18px; height: 18px; }
 			};
 			const offer = await pc.createOffer();
 			await pc.setLocalDescription( offer );
+			call.abort = typeof AbortController === 'undefined' ? null : new AbortController();
 			const res = await fetch( data.url, {
 				method: 'POST',
 				headers: { Authorization: 'Bearer ' + data.token, 'Content-Type': 'application/sdp' },
 				body: offer.sdp,
+				signal: call.abort ? call.abort.signal : undefined,
 			} );
 			if ( this.call !== call ) {
 				this.dropCall( call );
@@ -571,6 +581,7 @@ form svg { width: 18px; height: 18px; }
 				status.textContent = t.error;
 				return this.endCall( true );
 			}
+			this.connectDeadline( call, status );
 			const ws = ( call.ws = new WebSocket( data.url ) );
 			call.ready = false;
 			ws.onopen = () => {
@@ -601,6 +612,17 @@ form svg { width: 18px; height: 18px; }
 			ws.onclose = () => { if ( this.call === call ) { this.endCall(); } };
 		}
 
+		/** Ends a call that hasn't connected in time, so the visitor isn't left on Connecting… with the mic on. */
+		connectDeadline( call, status ) {
+			clearTimeout( call.startup );
+			call.startup = setTimeout( () => {
+				if ( this.call === call ) {
+					status.textContent = t.error;
+					this.endCall( true );
+				}
+			}, CONNECT_WAIT );
+		}
+
 		sendGeminiAudio( call, pcm, rate ) {
 			if ( call.ws && call.ws.readyState === 1 ) {
 				call.ws.send( JSON.stringify( { realtimeInput: { audio: { data: toBase64( pcm ), mimeType: 'audio/pcm;rate=' + rate } } } ) );
@@ -623,6 +645,7 @@ form svg { width: 18px; height: 18px; }
 			}
 			if ( msg.setupComplete && ! call.ready ) {
 				call.ready = true;
+				clearTimeout( call.startup );
 				call.pending.forEach( ( pcm ) => this.sendGeminiAudio( call, pcm, data.input_rate || GEMINI_RATE ) );
 				call.pending = [];
 				status.textContent = t.listening;
@@ -637,7 +660,6 @@ form svg { width: 18px; height: 18px; }
 				// The doorman answers what it heard: a pending interruption would have cancelled this call.
 				// Its words after a tool answer are a new turn, for end_call's goodbye.
 				call.visitorTalking = false;
-				call.heard = null;
 				this.geminiTurnDone( call, false );
 				msg.toolCall.functionCalls.forEach( ( fn ) => this.onGeminiFunction( call, fn ) );
 				return;
@@ -655,6 +677,7 @@ form svg { width: 18px; height: 18px; }
 				this.stopPlayback( call );
 				this.visitorSpeaking( call );
 				this.geminiTurnDone( call, false );
+				call.heard = null;
 			}
 			const heard = content.inputTranscription && content.inputTranscription.text;
 			if ( typeof heard === 'string' && heard !== '' ) {
@@ -671,7 +694,6 @@ form svg { width: 18px; height: 18px; }
 				if ( ! call.inTurn ) {
 					call.inTurn = true;
 					call.visitorTalking = false;
-					call.heard = null;
 					this.turnStarted( call );
 					this.openTurnStarted( call );
 				}
@@ -690,6 +712,9 @@ form svg { width: 18px; height: 18px; }
 			}
 			if ( content.turnComplete ) {
 				this.geminiTurnDone( call, true );
+				// A transcript of what the visitor said can still arrive after the doorman starts answering; it
+				// joins the same line, above the answer. Once the turn is over, the next words start a new line.
+				call.heard = null;
 			}
 		}
 
@@ -745,6 +770,7 @@ form svg { width: 18px; height: 18px; }
 		addVisitorLine( call, text ) {
 			const el = document.createElement( 'div' );
 			el.className = 'msg me';
+			el.dataset.spoken = '1';
 			el.textContent = text;
 			if ( call.bubble && call.bubble.parentNode === this.log ) {
 				this.log.insertBefore( el, call.bubble );
@@ -938,7 +964,7 @@ form svg { width: 18px; height: 18px; }
 					call.visitorTalking = false;
 					const last = this.history.length ? this.history[ this.history.length - 1 ] : null;
 					if ( ! last || last.role !== 'user' || last.content !== msg.content ) {
-						this.add( 'me', msg.content );
+						this.add( 'me', msg.content ).dataset.spoken = '1';
 					}
 				}
 			} else if ( type === 'FunctionCallRequest' && Array.isArray( msg.functions ) ) {
@@ -1161,8 +1187,8 @@ form svg { width: 18px; height: 18px; }
 					lines.push( { k: 'card', url: el.href, label: el.dataset.label || el.textContent } );
 				} else if ( el.matches( '.msg.bot:not(.typing)' ) ) {
 					lines.push( { k: 'bot', text: el.textContent } );
-				} else if ( el.matches( '.msg.me' ) ) {
-					lines.push( { k: 'me', text: el.textContent } );
+				} else if ( el.matches( '.msg.me:not(.pending)' ) ) {
+					lines.push( el.dataset.spoken === '1' ? { k: 'me', text: el.textContent, spoken: true } : { k: 'me', text: el.textContent } );
 				}
 			} );
 			if ( ! lines.length ) {
@@ -1211,11 +1237,15 @@ form svg { width: 18px; height: 18px; }
 				if ( line.k === 'card' && typeof line.url === 'string' && sameOrigin( line.url, location.origin ) ) {
 					this.linkCard( line.url, clip( String( line.label || '' ) ).slice( 0, MAX_LABEL ) );
 				} else if ( ( line.k === 'bot' || line.k === 'me' ) && typeof line.text === 'string' && line.text !== '' ) {
-					this.add( line.k, line.text.slice( 0, 4000 ) );
+					const el = this.add( line.k, line.text.slice( 0, 4000 ) );
+					if ( line.k === 'me' && line.spoken === true ) {
+						el.dataset.spoken = '1';
+					}
 				}
 			} );
 			if ( Array.isArray( state.history ) ) {
-				this.history = state.history.filter( ( m ) => m && ( m.role === 'user' || m.role === 'assistant' ) && typeof m.content === 'string' ).slice( -40 );
+				this.history = state.history.filter( ( m ) => m && ( m.role === 'user' || m.role === 'assistant' ) && typeof m.content === 'string' ).slice( -40 )
+					.map( ( m ) => ( m.role === 'user' && m.spoken === true ? { role: 'user', content: m.content, spoken: true } : { role: m.role, content: m.content } ) );
 			}
 			if ( typeof state.id === 'string' && /^[0-9a-f-]{16,64}$/i.test( state.id ) ) {
 				this.chatId = state.id;
@@ -1585,7 +1615,8 @@ form svg { width: 18px; height: 18px; }
 					continue;
 				}
 				if ( el.matches( '.msg.me' ) ) {
-					lines.push( { role: 'user', content: text.slice( 0, 2000 ) } );
+					// Said aloud, not typed: the server keeps it for context but doesn't count it as typed details.
+					lines.push( el.dataset.spoken === '1' ? { role: 'user', content: text.slice( 0, 2000 ), spoken: true } : { role: 'user', content: text.slice( 0, 2000 ) } );
 				} else if ( el.matches( '.msg.bot' ) ) {
 					lines.push( { role: 'assistant', content: text.slice( 0, 2000 ) } );
 				}

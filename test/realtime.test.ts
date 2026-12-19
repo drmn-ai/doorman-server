@@ -190,3 +190,51 @@ test('chat asks for low reasoning effort on the reasoning models of all three pr
 	assert.equal(lowEffort('generativelanguage.googleapis.com', 'gemini-2.5-flash'), false);
 	assert.equal(lowEffort('llm.example.com', 'gpt-6.2-sol'), false, 'only on the provider\'s own address');
 });
+
+test('an email heard on a call is context, not typed: capture_lead refuses it', async () => {
+	const sent: { messages?: { role: string; content?: string }[] }[] = [];
+	const post = async (url: string, _headers: Record<string, string>, json: unknown): Promise<HttpResponse | null> => {
+		const record = json as { messages?: { role: string; content?: string }[] };
+		if (!url.endsWith('/chat/completions')) {
+			return { status: 200, headers: new Headers(), body: '{}' };
+		}
+		sent.push(record);
+		if (!record.messages?.some((m) => m.role === 'tool')) {
+			const call = { id: 'c1', type: 'function', function: { name: 'capture_lead', arguments: JSON.stringify({ email: 'ada@example.com', summary: 'Wants a demo.' }) } };
+			return { status: 200, headers: new Headers(), body: JSON.stringify({ choices: [{ message: { content: '', tool_calls: [call] } }] }) };
+		}
+		const tool = record.messages.find((m) => m.role === 'tool');
+		return { status: 200, headers: new Headers(), body: JSON.stringify({ choices: [{ message: { content: `Tool said: ${tool?.content ?? ''}` } }] }) };
+	};
+	const { app } = await testApp({ post });
+	const res = await app.fetch(new Request('https://agent.example.test/v1/chat', {
+		method: 'POST',
+		headers: { Host: 'agent.example.test', Origin: 'https://www.example.test', 'Content-Type': 'application/json' },
+		body: JSON.stringify({ messages: [
+			{ role: 'user', content: 'My email is ada@example.com', spoken: true },
+			{ role: 'assistant', content: 'Thanks.' },
+			{ role: 'user', content: 'Please pass my request on.' },
+		] }),
+	}));
+	const body = await res.json() as { reply: string; saved?: boolean };
+	assert.equal(res.status, 200);
+	assert.notEqual(body.saved, true, 'no lead is saved from a spoken email');
+	assert.ok(sent[0].messages?.some((m) => m.role === 'user' && m.content === 'My email is ada@example.com'), 'the spoken line still reaches the model');
+	assert.equal(JSON.stringify(sent[0]).includes('"spoken"'), false, 'the provider never sees the mark');
+});
+
+test('a local stand-in for chat keeps xAI voice on the stand-in, with the chat key', async () => {
+	const { calls, post } = recorder(() => ({ status: 200, body: JSON.stringify({ value: 'stand-in-secret' }) }));
+	const site = voiceSite('xai', { base_url: 'https://localhost:9443/v1', api_key_env: 'STAND_IN_KEY' });
+	const { app } = await testApp({ sites: [site], env: { DOORMAN_AI_BASE_URL: 'https://localhost:9443/v1', STAND_IN_KEY: 'local-key' }, post });
+	const voice = await openSession(app);
+	assert.equal(voice.status, 200);
+	assert.equal(calls[0].url, 'https://localhost:9443/v1/realtime/client_secrets');
+	assert.equal(calls[0].headers.Authorization, 'Bearer local-key');
+	assert.equal(voice.json.url, 'wss://localhost:9443/v1/realtime?model=grok-voice-latest');
+});
+
+test('a voice key of only spaces turns voice off, shared or not', async () => {
+	const shared = await testApp({ sites: [voiceSite('openai', { base_url: 'https://api.openai.com/v1', api_key_env: 'OPENAI_API_KEY' })], env: { OPENAI_API_KEY: '   ' } });
+	assert.equal(await embedVoice(shared.app), false);
+});
