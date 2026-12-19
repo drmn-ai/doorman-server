@@ -576,6 +576,7 @@ export function createApp(deps: AppDeps): Hono {
 				talk: 'Talk',
 				stop: 'End call',
 				connecting: 'Connecting…',
+				resume: 'Continue the call',
 				listening: 'Listening. Go ahead.',
 				mic: 'Allow the microphone to talk with the assistant.',
 				error: 'Something went wrong. Please try again.',
