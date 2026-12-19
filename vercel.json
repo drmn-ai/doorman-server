@@ -5,7 +5,7 @@
 	"buildCommand": "npm run typecheck",
 	"outputDirectory": "public",
 	"functions": {
-		"api/index.ts": { "maxDuration": 60, "includeFiles": "public/assets/**" },
+		"api/index.ts": { "maxDuration": 240, "includeFiles": "public/assets/**" },
 		"api/maintain.ts": { "maxDuration": 300, "experimentalTriggers": [{ "type": "schedule/v1beta" }] }
 	},
 	"rewrites": [{ "source": "/((?!assets/).*)", "destination": "/api/index" }],

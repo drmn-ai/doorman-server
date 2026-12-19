@@ -1,5 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { askAgent, type Transport } from './agent-bridge.ts';
+import { runGuest } from './guest-agent.ts';
+import type { postJson } from './http.ts';
 import { isTestMessage } from './core/conversations.ts';
 import { sha256, type Json } from './core/jose.ts';
 import { Limits } from './limits.ts';
@@ -11,7 +13,8 @@ const runKey = (site: SiteConfig, id: string) => 'agent-test:' + site.domain + '
 const headers = { 'Cache-Control': 'private, no-store', 'X-Robots-Tag': 'noindex, nofollow', 'Referrer-Policy': 'no-referrer' };
 type Run = { state: 'waiting' | 'asking' | 'answered' | 'failed' | 'cancelled'; revision: number; expires: number };
 
-export function agentTests(db: Db, cache: Cache, send: Transport, defer: (work: () => Promise<void>) => void) {
+export function agentTests(db: Db, cache: Cache, send: Transport, defer: (work: () => Promise<void>) => void,
+	env: Record<string, string | undefined>, post?: typeof postJson) {
 	// The same conditional write claims and cancels a test. Tabs, retries and link previews cannot spend it twice.
 	async function transition(key: string, from: Run['state'], revision: number, patch: Json) {
 		return await db.run(
@@ -24,14 +27,31 @@ export function agentTests(db: Db, cache: Cache, send: Transport, defer: (work: 
 		const { action, id, revision } = data;
 		const reply = (body: Json, status = 200) => Response.json({ domain: site.domain, ...body }, { status, headers });
 		if (data.mode !== 'published' || typeof revision !== 'number') return reply({}, 400);
-		if (action === 'start') {
+		if (action === 'start' || action === 'guest' || action === 'invite') {
 			if (!site.agents) return reply({}, 409);
+			const guest = action === 'guest';
+			const goal = publicQuestion(data.goal);
+			const apiKey = env[site.ai.api_key_env];
+			if (guest && !apiKey) return reply({}, 503);
+			if (guest && !goal) return reply({}, 400);
+			// A share sheet must open in the original click, before an asynchronous request can finish.
+			// The owner UI supplies a random reference. An existing reference can never be overwritten.
+			const ref = action === 'invite' ? id : randomBytes(24).toString('base64url');
+			if (!valid(ref)) return reply({}, 400);
 			const limits = new Limits(cache, site.id);
-			if (!await limits.allow('playground', 20, 300) || !await limits.allow('playground_daily', 300, 86400)) return reply({}, 429);
-			const id = randomBytes(24).toString('base64url');
-			const run: Run = { state: 'waiting', expires: now() + 900, revision };
-			await cache.set(runKey(site, id), run, 900);
-			return reply({ ...run, id });
+			const allow = async () => await limits.allow('playground', 20, 300) && await limits.allow('playground_daily', 300, 86400);
+			if (!await allow()) return reply({}, 429);
+			const key = runKey(site, ref);
+			const run = { expires: now() + 900, revision, ...(guest ?
+				{ state: 'asking', via: 'guest', turns: [], goal, next: 'discovery', started: now() } :
+				{ state: 'waiting' }) };
+			if (!await db.run('INSERT INTO kv (k,v,expires) VALUES (?,(?::text)::jsonb,?) ON CONFLICT (k) DO NOTHING',
+				[key, JSON.stringify(run), run.expires])) return reply({}, 409);
+			if (guest && apiKey) {
+				defer(() => runGuest({ site, revision, goal, cache, send, apiKey, post, allow,
+					update: patch => transition(key, 'asking', revision, patch) }));
+			}
+			return reply({ ...run, id: ref });
 		}
 		if (!valid(id) || !['status','cancel','relay'].includes(String(action))) return reply({}, 400);
 		if (action === 'relay') {
@@ -43,7 +63,11 @@ export function agentTests(db: Db, cache: Cache, send: Transport, defer: (work: 
 		}
 		const key = runKey(site, id);
 		if (action === 'cancel') await transition(key, 'waiting', revision, { state: 'cancelled' });
-		const run = await cache.get<Run>(key);
+		let run = await cache.get<Run & { via?: string; started?: number }>(key);
+		if (run?.state === 'asking' && run.via === 'guest' && (action === 'cancel' || (run.started ?? 0) + 240 < now())) {
+			await transition(key, 'asking', revision, { state: action === 'cancel' ? 'cancelled' : 'failed', next: null, reason: 'network' });
+			run = await cache.get<Run>(key);
+		}
 		return run && run.revision === revision ? reply({ ...run }) : reply({ state: 'expired' });
 	}
 

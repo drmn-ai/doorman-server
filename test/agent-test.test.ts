@@ -4,7 +4,7 @@ import { purgeAgentTests } from '../src/agent-test.ts';
 import { createApp } from '../src/app.ts';
 import { freshDb, fakeProvider, SITE } from './helpers.ts';
 
-async function fixture(answer?: string) {
+async function fixture(answer?: string, runProvider?: ReturnType<typeof fakeProvider>['post']) {
 	const { db, cache } = await freshDb();
 	const other = { ...SITE, id: 'other', domain: 'agent.other.test' };
 	// Exclude background indexing of an empty fixture site from the protocol trace.
@@ -20,7 +20,7 @@ async function fixture(answer?: string) {
 	const app = createApp({
 		db, cache, sites: [SITE, other],
 		env: { DOORMAN_CONTROL_KEY: secret, DOORMAN_CONTROL_HOSTS: [SITE.domain, other.domain].join(','), XAI_API_KEY: 'test' },
-		defer: job => { jobs.push(job()); }, post: provider.post,
+		defer: job => { jobs.push(job()); }, post: runProvider ?? provider.post,
 		agentFetch: async req => {
 			urls.push(req.url);
 			if (req.method === 'POST') assert.ok(req.headers.get('Poppy-Session'));
@@ -133,4 +133,92 @@ test('the owner can relay a question for a read-only chat using the same one-use
 	assert.equal(done.state, 'answered');
 	assert.equal(done.question, question);
 	assert.equal(provider.calls.length, 1);
+});
+
+test('a Dot share can be prepared during one click and can never replace an active or spent link', async () => {
+	const { manage, ask, other, provider } = await fixture();
+	const id = 'aZ-_'.repeat(8);
+	assert.equal((await manage('invite', 'invalid')).status, 400);
+	assert.equal((await manage('invite', id, SITE.domain, {}, 'wrong')).status, 404);
+	const started = await (await manage('invite', id)).json();
+	assert.equal(started.id, id);
+	assert.equal((await manage('invite', id)).status, 409);
+	assert.equal((await ask(id, other.domain)).status, 410);
+	assert.equal((await ask(id)).status, 200);
+	assert.equal((await manage('invite', id)).status, 409);
+	assert.equal((await ask(id)).status, 410);
+	assert.equal(provider.calls.length, 1);
+});
+
+test('one guest run shows live turns, follows up in the original signed thread and summarizes both replies', async () => {
+	const responses = ['Can I use it?', 'Yes, a trial is free.', 'What does the free trial cover?', 'It covers one week.', 'Try the free week.'];
+	const calls: string[] = [];
+	let release!: () => void;
+	let second!: () => void;
+	const paused = new Promise<void>(resolve => { release = resolve; });
+	const inProgress = new Promise<void>(resolve => { second = resolve; });
+	const { manage, ask, other, urls, jobs, db } = await fixture(undefined, async (...args) => {
+		const i = calls.length;
+		calls.push(JSON.stringify(args[2]));
+		if (i === 1) { second(); await paused; }
+		return fakeProvider(responses[i]).post(...args);
+	});
+	const goal = 'Find me a free way to start';
+	assert.equal((await manage('guest', undefined, SITE.domain, { goal, mode:'draft' })).status, 400);
+	assert.equal((await manage('guest', undefined, SITE.domain, { goal:'' })).status, 400);
+	assert.equal((await manage('guest', undefined, SITE.domain, { goal }, 'bad')).status, 404);
+	const { id, state } = await (await manage('guest', undefined, SITE.domain, { goal })).json();
+	assert.equal(state,'asking');
+	await inProgress;
+	const partial = await (await manage('status', id)).json();
+	assert.equal(partial.next,'doorman');
+	assert.equal(partial.turns[0].text,responses[0]);
+	assert.equal((await ask(id)).status,410);
+	assert.equal((await (await manage('status',id,other.domain)).json()).state,'expired');
+	release();
+	await Promise.all(jobs);
+	const run = await (await manage('status', id)).json();
+	assert.equal(run.state, 'answered', JSON.stringify(run));
+	assert.equal(run.via, 'guest');
+	assert.deepEqual(run.turns.map((t: {text:string})=>t.text),responses);
+	assert.match(calls[0], /Find me a free way/);
+	assert.doesNotMatch(calls[0], /XAI_API_KEY|test-key/);
+	assert.match(calls[2], /a trial is free/);
+	assert.match(calls[3], /Can I use it/);
+	assert.match(calls[4], /It covers one week/);
+	assert.equal(calls.length,5);
+	assert.match(urls.at(-1)!, /conversations\/[^/]+\/messages\?wait=25/);
+	assert.equal((await db.all("SELECT id FROM conversations WHERE site=?",['playground:' + SITE.id])).length,1);
+	assert.equal((await db.all('SELECT site FROM doorman_settings')).length,0);
+	assert.equal((await db.all("SELECT k FROM kv WHERE k LIKE 'lim_%_replies_%'")).length,0);
+});
+
+test('a stop during inference wins over the pending guest reply and prevents the next call', async () => {
+	let release!: () => void, ready!: () => void;
+	const waiting = new Promise<void>(resolve=>{release=resolve;});
+	const started = new Promise<void>(resolve=>{ready=resolve;});
+	const model = fakeProvider();
+	const { manage, jobs } = await fixture(undefined, async (...args) => {
+		ready();
+		await waiting;
+		return model.post(...args);
+	});
+	const { id } = await (await manage('guest',undefined,SITE.domain,{goal:'Try it'})).json();
+	await started;
+	assert.equal((await (await manage('cancel',id)).json()).state,'cancelled');
+	release();
+	await Promise.all(jobs);
+	assert.equal((await (await manage('status',id)).json()).state,'cancelled');
+	assert.equal(model.calls.length,1);
+});
+
+test('guest model failures never produce a manufactured transcript or receipt', async () => {
+	const { manage, jobs } = await fixture(undefined,async()=>null);
+	const { id } = await (await manage('guest',undefined,SITE.domain,{goal:'Try it'})).json();
+	await Promise.all(jobs);
+	const run = await (await manage('status',id)).json();
+	assert.equal(run.state,'failed');
+	assert.equal(run.reason,'guest');
+	assert.deepEqual(run.turns,[]);
+	assert.equal(run.receipt,undefined);
 });

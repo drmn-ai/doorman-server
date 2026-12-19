@@ -193,7 +193,7 @@ export function createApp(deps: AppDeps): Hono {
 	}
 
 	const app = new Hono();
-	const tests = agentTests(deps.db, deps.cache, deps.agentFetch ?? fetch, deps.defer);
+	const tests = agentTests(deps.db, deps.cache, deps.agentFetch ?? fetch, deps.defer, env, deps.post);
 	app.all('/v1/console/agent-test', (c) => controls.handle(c.req.raw, c.req.header('host')?.toLowerCase() ?? '', tests.manage));
 
 	// Only managed canonical hosts serve the browser bridge. Opening the page never starts a conversation.
@@ -275,16 +275,17 @@ export function createApp(deps: AppDeps): Hono {
 				version: c.req.header('poppy-version') ?? null,
 				authorization: c.req.header('authorization') ?? null,
 			}, c.req.method, `https://${s.config.domain}${path}`);
-			// A verified, one-shot Playground client uses the same PAP engine and site AI.
+			// A verified Playground client uses the same PAP engine and site AI.
 			// Keep its rows out of visitor reports and charge only the separate Playground allowance.
 			const revision = await bridgeRevision(deps.cache, s.config.domain, session.client_id);
 			if (revision !== null) {
-				if (revision !== s.revision || path !== ENDPOINT || c.req.method !== 'POST') throw PapError.notFound();
+				const followup = /^\/v1\/conversations\/[a-zA-Z0-9_-]+\/messages$/.test(path);
+				if (revision !== s.revision || (path !== ENDPOINT && !followup) || c.req.method !== 'POST') throw PapError.notFound();
 				const trial = new Conversations(deps.db, s.brain, deps.defer, {
 					max_wait: 25, no_person: s.config.text.no_person, unavailable: s.config.text.unavailable,
 					assistant_name: s.config.assistant_name, history: 30,
 				});
-				const result = await trial.start({ ...session, site: 'playground:' + session.site }, body, c.req.query());
+				const result = await run({ ...s, conversations: trial }, { ...session, site: 'playground:' + session.site }, body, c.req.query());
 				return json(c, result.status, result.body);
 			}
 			const result = await run(s, session, body, c.req.query());
