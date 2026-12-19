@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { runInNewContext } from 'node:vm';
-import { testApp, freshDb, fakeGet } from './helpers.ts';
+import { testApp, freshDb, fakeGet, SITE } from './helpers.ts';
 import { crawl, readPage, SiteKnowledge, sitemapUrls } from '../src/core/knowledge.ts';
 
 const HOME = `<!doctype html><html lang="en"><head><title>Example&#39;s Shop | Home</title>
@@ -119,6 +119,26 @@ test('embed.js takes DOORMAN_POSITION and falls back when it is not a position',
 	for (const spot of ['bottom-right', 'bottom-left', 'bottom-center', 'middle-right', 'middle-left']) {
 		assert.ok(badScript.includes(spot), spot);
 	}
+});
+
+test('a site\'s own position beats DOORMAN_POSITION, and data-position on the tag beats both', async () => {
+	const { app } = await testApp({ sites: [{ ...SITE, position: 'bottom-right' }], env: { DOORMAN_POSITION: 'bottom-left' } });
+	const script = await (await app.fetch(new Request('https://agent.example.test/embed.js', { headers: { Host: 'agent.example.test' } }))).text();
+	assert.ok(script.includes('"position":"bottom-right"'));
+	assert.equal(runEmbed(script, 'middle-left', true).position, 'middle-left');
+	const shared = await testApp({ sites: [{ ...SITE, position: '' }], env: { DOORMAN_POSITION: 'bottom-left' } });
+	const sharedScript = await (await shared.app.fetch(new Request('https://agent.example.test/embed.js', { headers: { Host: 'agent.example.test' } }))).text();
+	assert.ok(sharedScript.includes('"position":"bottom-left"'), 'a site without a position keeps the deployment\'s');
+});
+
+test('embed.js passes the invite only when the site turned it on', async () => {
+	const off = await testApp();
+	const offScript = await (await off.app.fetch(new Request('https://agent.example.test/embed.js', { headers: { Host: 'agent.example.test' } }))).text();
+	assert.ok(offScript.includes('"invite":null'));
+	const on = await testApp({ sites: [{ ...SITE, invite: { enabled: true, text: 'Need a hand? </script> I can help.', delay: 4 } }] });
+	const onScript = await (await on.app.fetch(new Request('https://agent.example.test/embed.js', { headers: { Host: 'agent.example.test' } }))).text();
+	assert.ok(onScript.includes('"invite":{"text":"Need a hand? \\u003c/script> I can help.","delay":4}'));
+	assert.ok(onScript.includes('"dismiss":"Hide this message"'));
 });
 
 test('the widget can anchor the launcher and the panel on each edge', () => {

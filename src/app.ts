@@ -12,7 +12,7 @@ import { ChatBrain, type ChatMessage, type ChatTool } from './core/brain.ts';
 import { crawl, SiteKnowledge } from './core/knowledge.ts';
 import { Conversations, type Query } from './core/conversations.ts';
 import { BudgetedBrain, Limits, visitor } from './limits.ts';
-import { siteForHost, type SiteConfig } from './sites.ts';
+import { siteForHost, WIDGET_POSITIONS, type SiteConfig } from './sites.ts';
 import type { Cache, Db } from './store.ts';
 import { postJson, safeGet } from './http.ts';
 import { CAPTURE_LEAD_TOOL, handoffReminder, submitLead, type LeadDeps } from './leads.ts';
@@ -35,7 +35,6 @@ export interface AppDeps {
 
 const MAX_BODY = 262144;
 const ENDPOINT = '/v1/conversations';
-const WIDGET_POSITIONS = ['bottom-right', 'bottom-left', 'bottom-center', 'middle-right', 'middle-left'] as const;
 
 /** Where the chat button sits. An empty or unknown value is the bottom-right corner. */
 export function widgetPosition(value: string | undefined): (typeof WIDGET_POSITIONS)[number] {
@@ -563,7 +562,8 @@ export function createApp(deps: AppDeps): Hono {
 			worklet: versionedAsset(base, 'mic-worklet.js', WORKLET_VERSION),
 			chat: config.chat,
 			voice: voiceReady(current(c)),
-			position: widgetPosition(env.DOORMAN_POSITION),
+			position: widgetPosition(config.position || env.DOORMAN_POSITION),
+			invite: config.invite.enabled ? { text: config.invite.text, delay: config.invite.delay } : null,
 			color: /^#[0-9a-f]{3,8}$/i.test(config.color) ? config.color : '#1f2937',
 			text: {
 				title: config.text.title,
@@ -571,6 +571,7 @@ export function createApp(deps: AppDeps): Hono {
 				greeting: config.text.greeting,
 				open: 'Open the assistant',
 				close: 'Close',
+				dismiss: 'Hide this message',
 				input: 'Type your question',
 				send: 'Send',
 				talk: 'Talk',

@@ -80,6 +80,8 @@ Set `DOORMAN_SITES` to a JSON array with one object per site. The fields are `Si
 - `website` is the origin the crawler reads, with a trailing slash. It must use `https://`, like `origins` and `ai.base_url`; `http://` is accepted only with `DOORMAN_ALLOW_PRIVATE=1`, for a local run.
 - `origins` are the exact `Origin` values allowed to call `/v1/*` (scheme and host, no path, no trailing slash). The default is the origin of `website` alone.
 - Brand voice: `instructions`, `assistant_name`, `description`, `text.title`, `text.greeting`. Leave `instructions` out for the default voice: a short, friendly assistant that answers only from the pages it was given.
+- `position` is optional: where this site's chat button sits, one of the five values under [Embed](#embed). Leave it out to use `DOORMAN_POSITION`, which every site without its own value shares.
+- `invite` is optional and off by default: `{ "enabled": true, "text": "…", "delay": 5 }` shows `text` (one line, up to 160 characters) in a bubble next to the chat button `delay` seconds (0 to 120, default 5) after a visitor arrives, once per visit in that browser tab. A tap opens the chat and its × hides it. It never shows while the chat is open. Without `text` it says "Hi! Questions about *name*? I can help."
 - `ai`, `limits`, `text` and `deepgram` take only the fields you change. The rest keep the defaults in `src/sites.ts` (xAI `grok-4.7`, xAI voice `eve`, key in `XAI_API_KEY`, 500 replies a day).
 - Voice provider: omit `voice_provider`, or set it to `xai`, and voice stays on xAI. Set `voice_provider` to `deepgram` to use Deepgram for calls. `DOORMAN_VOICE_PROVIDER` is the deployment default when a site omits the field. A site's own value wins. Chat stays on `ai.base_url`, `ai.model`, and `ai.api_key_env` either way, so Deepgram voice can sit next to xAI, OpenAI, or any other compatible chat host.
 
@@ -221,7 +223,7 @@ Production environment variables (set in the dashboard under Settings, Environme
 | `DEEPGRAM_ENDPOINT` | Optional Voice Agent WebSocket when the site omits `deepgram.endpoint`. Default `wss://agent.deepgram.com/v1/agent/converse`. |
 | `VISITOR_SALT` | Long random secret. `openssl rand -hex 32`. |
 | `DOORMAN_ALIASES` | JSON of extra hosts to site id. Include the `*.vercel.app` host, for example `{"doorman-server.vercel.app":"example"}`. Use the real project host. |
-| `DOORMAN_POSITION` | One of the five positions below. Default `bottom-right`. |
+| `DOORMAN_POSITION` | One of the five positions below. Default `bottom-right`. The deployment default for every site that has no `position` of its own. |
 
 Do not set `DOORMAN_ALLOW_PRIVATE` on Vercel.
 
@@ -258,7 +260,7 @@ On every page, at the end of `<body>`:
 
 `embed.js` is sent with `Cache-Control: public, max-age=0, must-revalidate`. It sets `window.DoormanAi` and loads `/assets/widget.js` and `/assets/mic-worklet.js` with `?v=` set to a 12-character hash of that file (or a short git SHA, or the package version, if the file cannot be read). Versioned asset URLs are cached for a year. Unversioned `/assets/*` responses are cached for an hour.
 
-`data-position` on the script tag overrides `DOORMAN_POSITION` when it is one of these five values. Anything else is treated as `bottom-right`.
+`data-position` on the script tag overrides the site's `position` and `DOORMAN_POSITION` when it is one of these five values. Anything else is treated as `bottom-right`.
 
 | Value | Place |
 | --- | --- |
