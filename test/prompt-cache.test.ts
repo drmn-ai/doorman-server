@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ChatBrain, chatWindow, type BrainSettings } from '../src/core/brain.ts';
+import { ChatBrain, chatWindow, lowEffort, type BrainSettings } from '../src/core/brain.ts';
 import type { Knowledge, PageHit } from '../src/core/knowledge.ts';
 import { webConversation } from '../src/app.ts';
 
@@ -146,4 +146,17 @@ test('website chat sends its hashed conversation name to xAI and cuts long chats
 		starts.push(String(sent[0].json.messages.find((m) => m.role === 'user')?.content));
 	}
 	assert.deepEqual(starts, ['message 49', 'message 49', 'message 49'], 'the window stays put between steps, however long the history');
+});
+
+test('low reasoning effort goes only to models known to take it', () => {
+	assert.ok(lowEffort('api.x.ai', 'grok-4.7'));
+	assert.ok(!lowEffort('api.x.ai', 'other-model'));
+	assert.ok(lowEffort('api.openai.com', 'gpt-5.5'));
+	assert.ok(lowEffort('api.openai.com', 'gpt-6-luna'));
+	assert.ok(lowEffort('api.openai.com', 'gpt-6.2-sol'));
+	assert.ok(!lowEffort('api.openai.com', 'gpt-4.1'));
+	assert.ok(lowEffort('generativelanguage.googleapis.com', 'gemini-3.8-flash'));
+	assert.ok(lowEffort('generativelanguage.googleapis.com', 'gemini-4-argon'));
+	assert.ok(!lowEffort('generativelanguage.googleapis.com', 'gemini-2.5-flash'));
+	assert.ok(!lowEffort('example.com', 'gpt-5.5'));
 });
