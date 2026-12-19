@@ -1,0 +1,127 @@
+import { randomBytes } from 'node:crypto';
+import { askAgent, type Transport } from './agent-bridge.ts';
+import { isTestMessage } from './core/conversations.ts';
+import { sha256, type Json } from './core/jose.ts';
+import { Limits } from './limits.ts';
+import type { SiteConfig } from './sites.ts';
+import { now, type Db, type Cache } from './store.ts';
+
+const valid = (id: unknown): id is string => typeof id === 'string' && /^[\w-]{32}$/.test(id);
+const runKey = (site: SiteConfig, id: string) => 'agent-test:' + site.domain + ':' + sha256(id);
+const headers = { 'Cache-Control': 'private, no-store', 'X-Robots-Tag': 'noindex, nofollow', 'Referrer-Policy': 'no-referrer' };
+type Run = { state: 'waiting' | 'asking' | 'answered' | 'failed' | 'cancelled'; revision: number; expires: number };
+
+export function agentTests(db: Db, cache: Cache, send: Transport) {
+	// The same conditional write claims and cancels a test. Tabs, retries and link previews cannot spend it twice.
+	async function transition(key: string, from: Run['state'], revision: number, patch: Json) {
+		return await db.run(
+			`UPDATE kv SET v=v || (?::text)::jsonb WHERE k=? AND expires>? AND v->>'state'=? AND v->>'revision'=?`,
+			[JSON.stringify(patch), key, now(), from, String(revision)],
+		) === 1;
+	}
+
+	async function manage(site: SiteConfig, data: Json) {
+		const { action, id, revision } = data;
+		const reply = (body: Json, status = 200) => Response.json({ domain: site.domain, ...body }, { status, headers });
+		if (data.mode !== 'published' || typeof revision !== 'number') return reply({}, 400);
+		if (action === 'start') {
+			if (!site.agents) return reply({}, 409);
+			const limits = new Limits(cache, site.id);
+			if (!await limits.allow('playground', 20, 300) || !await limits.allow('playground_daily', 300, 86400)) return reply({}, 429);
+			const id = randomBytes(24).toString('base64url');
+			const run: Run = { state: 'waiting', expires: now() + 900, revision };
+			await cache.set(runKey(site, id), run, 900);
+			return reply({ ...run, id });
+		}
+		if (!valid(id) || (action !== 'status' && action !== 'cancel')) return reply({}, 400);
+		const key = runKey(site, id);
+		if (action === 'cancel') await transition(key, 'waiting', revision, { state: 'cancelled' });
+		const run = await cache.get<Run>(key);
+		return run && run.revision === revision ? reply({ ...run }) : reply({ state: 'expired' });
+	}
+
+	async function ask(site: SiteConfig, revision: number, request: Request) {
+		const fail = (status: number) => Response.json({ error: 'Test unavailable' }, { status, headers });
+		if (!site.agents || request.headers.get('origin') !== 'https://' + site.domain ||
+			request.headers.get('content-type') !== 'application/json') return fail(403);
+		if (Number(request.headers.get('content-length')) > 4096) return fail(413);
+		const body = await request.text();
+		if (Buffer.byteLength(body) > 4096) return fail(413);
+		let data;
+		try { data = JSON.parse(body); } catch { return fail(400); }
+		const question = typeof data?.question === 'string' ? data.question.trim() : '';
+		if (!valid(data?.id) || !question || question.length > 600 || isTestMessage(question)) return fail(400);
+		const key = runKey(site, data.id);
+		if (!await transition(key, 'waiting', revision, { state: 'asking', question })) return fail(410);
+		const start = Date.now();
+		try {
+			const result = await askAgent(site, revision, question, cache, send);
+			// Keep the receipt available even if the original waiting window just elapsed.
+			await cache.set(key, { state: 'answered', revision, question, ...result, ms: Date.now() - start, expires: now() + 900 }, 900);
+			return Response.json({ answer: result.answer, receipt: result.receipt }, { headers });
+		} catch (error) {
+			const reason = error instanceof Error && ['discovery', 'session', 'answer'].includes(error.message) ? error.message : 'network';
+			await transition(key, 'asking', revision, { state: 'failed', reason });
+			return fail(502);
+		}
+	}
+	return { manage, ask };
+}
+
+// Test traffic lives under a reserved prefix (configured site IDs cannot contain a colon).
+// Purge the protocol log alongside expired test receipts during daily maintenance.
+export async function purgeAgentTests(db: Db) {
+	await db.run(`WITH old AS (SELECT id FROM conversations WHERE site LIKE 'playground:%' AND updated_at < ?),
+		removed_events AS (DELETE FROM events USING old WHERE conversation_id=old.id),
+		removed_requests AS (DELETE FROM requests USING old WHERE conversation_id=old.id)
+		DELETE FROM conversations USING old WHERE conversations.id=old.id`, [now() - 1800]);
+}
+
+export function agentPage() {
+	const nonce = randomBytes(18).toString('base64');
+	return new Response(`<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ask the doorman · Playground</title>
+<style nonce="${nonce}">
+*{box-sizing:border-box}body{margin:0;background:#0d1120;color:#f9f1e6;font:16px/1.55 system-ui;display:grid;min-height:100svh;place-items:center;padding:20px}
+main{background:#171d30;border:1px solid #333b52;width:min(100%,560px);padding:clamp(20px,5vw,36px);border-radius:20px}
+small,strong{color:#e3c47d}h1{font: bold 32px Georgia;margin:12px 0}p{color:#c0c9dc}
+textarea,input,button{display:block;width:100%;border-radius:10px;font:inherit;padding:12px;margin:8px 0 16px}
+textarea,input{background:#0d1120;color:inherit;border:1px solid #55647f}button{background:#e3c47d;color:#0d1120;font-weight:bold;border:0;cursor:pointer}
+#reply{white-space:pre-wrap;overflow-wrap:anywhere}button:disabled{opacity:.6}
+</style></head><body><main>
+<small>DOORMAN.AI · PLAYGROUND</small><h1>Ask the doorman</h1>
+<strong id="site"></strong>
+<form><p>One public question. Leave out personal details. Only the site owner can see this test in the Playground.</p>
+<label id="manual">Test reference<input autocomplete="off" required pattern="[a-zA-Z0-9_-]{32}"></label>
+<label>Question<textarea required maxlength="600" rows="4"></textarea></label>
+<button>Ask doorman</button></form>
+<section aria-live="polite"><p id="reply"></p><strong id="receipt"></strong></section></main>
+<script nonce="${nonce}">
+const find=s=>document.querySelector(s), form=find('form'), ref=find('input'), query=find('textarea'), submit=find('button'), reply=find('#reply');
+find('#site').textContent=location.hostname;
+const id=location.hash.slice(1);
+if(/^[a-zA-Z0-9_-]{32}$/.test(id)){ref.value=id;find('#manual').hidden=true;}
+async function ask(question){
+ if(submit.disabled || !ref.checkValidity() || typeof question!=='string' || !question.trim() || question.length>600) return 'Check the test reference and question.';
+ query.value=question; submit.disabled=true; query.readOnly=true; reply.textContent='Waiting for the doorman…';
+ try {
+  const res=await fetch('/agent-test/ask',{method:'POST',headers:{'Content-Type':'application/json'},credentials:'omit',body:JSON.stringify({id:ref.value,question})});
+  if(!res.ok) throw Error(res.status===410?'This test was used, cancelled or expired.':'The doorman could not complete the test.');
+  const result=await res.json();
+  form.hidden=true;
+  reply.textContent=result.answer;
+  find('#receipt').textContent='Receipt '+result.receipt;
+  return JSON.stringify(result);
+ } catch(e) {reply.textContent=e.message+' Request a new link from the Playground.'; return reply.textContent;}
+}
+form.onsubmit=e=>{e.preventDefault();ask(query.value)};
+const context=document.modelContext || navigator.modelContext;
+if(ref.value && context?.registerTool) context.registerTool({
+ name:'ask_doorman',description:'Ask this site’s doorman one public question. Returns an answer and a receipt. No personal information.',
+ inputSchema:{type:'object',properties:{question:{type:'string',minLength:1,maxLength:600}},required:['question'],additionalProperties:false},
+ execute:async ({question})=>({content:[{type:'text',text:await ask(question)}]})
+});
+</script></body></html>`, { headers: { ...headers, 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy':
+		`default-src 'none'; connect-src 'self'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'` } });
+}

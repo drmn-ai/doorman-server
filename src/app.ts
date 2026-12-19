@@ -2,6 +2,8 @@
  * The HTTP service: for each site, its poppy.json, its Personal Agent Protocol endpoint, and the
  * website widget's chat, voice, and search endpoints, plus the script a site adds to load the widget.
  */
+import { agentPage, agentTests } from './agent-test.ts';
+import { bridgeRevision, keyDocument, type Transport } from './agent-bridge.ts';
 import { createConsole } from './console.ts';
 import { playground } from './playground.ts';
 import { siteBrain } from './site-brain.ts';
@@ -35,6 +37,7 @@ export interface AppDeps {
 	env?: Record<string, string | undefined>;
 	get?: typeof safeGet;
 	post?: typeof postJson;
+	agentFetch?: Transport;
 }
 
 const MAX_BODY = 262144;
@@ -110,6 +113,7 @@ function versionedAsset(base: string, file: string, version: string): string {
 }
 
 interface Site {
+	revision: number;
 	config: SiteConfig;
 	knowledge: SiteKnowledge;
 	brain: ChatBrain;
@@ -168,6 +172,7 @@ export function createApp(deps: AppDeps): Hono {
 		const limits = new Limits(deps.cache, config.id);
 		const budgeted = new BudgetedBrain(brain, limits, config.limits.daily_replies);
 		const made: Site = {
+			revision: active.revision,
 			config,
 			knowledge,
 			brain,
@@ -188,6 +193,25 @@ export function createApp(deps: AppDeps): Hono {
 	}
 
 	const app = new Hono();
+	const tests = agentTests(deps.db, deps.cache, deps.agentFetch ?? fetch);
+	app.all('/v1/console/agent-test', (c) => controls.handle(c.req.raw, c.req.header('host')?.toLowerCase() ?? '', tests.manage));
+
+	// Only managed canonical hosts serve the browser bridge. Opening the page never starts a conversation.
+	app.use('/agent-test/*', async (c, next) => {
+		const base = siteForHost(deps.sites, c.req.header('host') ?? '');
+		if (!base || !controls.managed.has(base.id)) return c.notFound();
+		await next();
+	});
+	app.get('/agent-test/ask', () => agentPage());
+	app.post('/agent-test/ask', async (c) => {
+		const s = await site(c.req.header('host') ?? '');
+		if (!s) return c.notFound();
+		return tests.ask(s.config, s.revision, c.req.raw);
+	});
+	app.get('/agent-test/keys/:id/:file', async (c) => {
+		const doc = await keyDocument(deps.cache, c.req.header('host')?.toLowerCase() ?? '', c.req.param('id'), c.req.param('file'));
+		return doc ? json(c, 200, doc) : c.notFound();
+	});
 
 	app.all('/v1/console', (c) => controls.handle(c.req.raw, c.req.header('host')?.toLowerCase() ?? ''));
 	app.all('/v1/console/playground', (c) => controls.handle(c.req.raw, c.req.header('host')?.toLowerCase() ?? '',
@@ -251,6 +275,18 @@ export function createApp(deps: AppDeps): Hono {
 				version: c.req.header('poppy-version') ?? null,
 				authorization: c.req.header('authorization') ?? null,
 			}, c.req.method, `https://${s.config.domain}${path}`);
+			// A verified, one-shot Playground client uses the same PAP engine and site AI.
+			// Keep its rows out of visitor reports and charge only the separate Playground allowance.
+			const revision = await bridgeRevision(deps.cache, s.config.domain, session.client_id);
+			if (revision !== null) {
+				if (revision !== s.revision || path !== ENDPOINT || c.req.method !== 'POST') throw PapError.notFound();
+				const trial = new Conversations(deps.db, s.brain, deps.defer, {
+					max_wait: 25, no_person: s.config.text.no_person, unavailable: s.config.text.unavailable,
+					assistant_name: s.config.assistant_name, history: 30,
+				});
+				const result = await trial.start({ ...session, site: 'playground:' + session.site }, body, c.req.query());
+				return json(c, result.status, result.body);
+			}
 			const result = await run(s, session, body, c.req.query());
 			return json(c, result.status, result.body);
 		} catch (e) {

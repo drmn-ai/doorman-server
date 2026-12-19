@@ -2,6 +2,7 @@
  * The daily upkeep: read each site's pages again, close conversations idle for a day, delete closed
  * ones after 90 days, and drop expired cache entries, as the plugin's daily tidy does.
  */
+import { purgeAgentTests } from './agent-test.ts';
 import { crawl } from './core/knowledge.ts';
 import { Conversations } from './core/conversations.ts';
 import { DbCache, type Db } from './store.ts';
@@ -19,6 +20,7 @@ export async function maintain(db: Db, sites: SiteConfig[], get: typeof safeGet 
 	}
 	// Tidying writes only closing messages, so it needs no brain.
 	const conversations = new Conversations(db, { reply: async () => '' }, (job) => void job());
+	await purgeAgentTests(db);
 	await conversations.tidy(86400, 90 * 86400);
 	await new DbCache(db).sweep();
 	return report;
