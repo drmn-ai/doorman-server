@@ -30,6 +30,7 @@ for (const key of VOICE_ENV) {
 delete process.env.DOORMAN_SITES;
 const setup = await import('./setup-sites.ts');
 const { sitesFromEnv } = await import('../src/sites.ts');
+const { voiceKeyEnv } = await import('../src/voice/realtime.ts');
 for (const key of VOICE_ENV) {
 	if (stashedVoice[key] === undefined) {
 		delete process.env[key];
@@ -104,13 +105,22 @@ async function check(given: string | undefined): Promise<number> {
 			? 'off'
 			: s.voice_provider === 'deepgram'
 				? `deepgram (${s.deepgram.voice}, ${s.deepgram.listen_model})`
-				: `xai (${s.ai.voice_name})`;
+				: `${s.voice_provider} (${s.ai.voice_model}, ${s.ai.voice_name})`;
 		console.log(`    voice         ${voiceLine}`);
 		console.log(`    instructions  ${s.instructions === '' ? dim('default voice') : `${s.instructions.length} characters`}`);
 		console.log(`    leads         ${leadSummary(s)}`);
 		console.log('');
 	}
-	const keys = [...new Set(sites.flatMap((s) => [s.ai.api_key_env, ...(s.voice && s.voice_provider === 'deepgram' ? ['DEEPGRAM_API_KEY'] : [])]))];
+	const voiceKey = (s: SiteConfig): string[] => {
+		if (!s.voice) {
+			return [];
+		}
+		if (s.voice_provider === 'deepgram') {
+			return ['DEEPGRAM_API_KEY'];
+		}
+		return [voiceKeyEnv(s.voice_provider, s.ai.base_url, s.ai.api_key_env, s.ai.voice_key_env)];
+	};
+	const keys = [...new Set(sites.flatMap((s) => [s.ai.api_key_env, ...voiceKey(s)]))];
 	const missing = keys.filter((k) => !process.env[k]);
 	if (fromEnv !== undefined && given === undefined && missing.length > 0) {
 		console.log(`  ${dim(`Not set here: ${missing.join(', ')}. Set ${missing.length === 1 ? 'it' : 'them'} in Vercel next to DOORMAN_SITES.`)}`);
@@ -157,6 +167,9 @@ async function guide(): Promise<void> {
 	console.log(`  ${cyan('XAI_API_KEY')}       the default chat key, from console.x.ai. xAI voice uses it too.`);
 	console.log('                    Another OpenAI-compatible chat host is ai.base_url, ai.model, and');
 	console.log('                    ai.api_key_env. Deepgram voice does not use this key.');
+	console.log(`  ${cyan('OPENAI_API_KEY')}    only when voice_provider is "openai" and chat is not on OpenAI.`);
+	console.log(`  ${cyan('GEMINI_API_KEY')}    only when voice_provider is "gemini" and chat is not on Gemini.`);
+	console.log('                    Voice on the same provider as chat uses the chat key.');
 	console.log(`  ${cyan('DEEPGRAM_API_KEY')}  only when voice uses Deepgram. Set voice_provider to "deepgram"`);
 	console.log('                    on a site, or DOORMAN_VOICE_PROVIDER=deepgram. The key stays on the server.');
 	console.log('                    It pairs with whatever chat provider the site already uses.');

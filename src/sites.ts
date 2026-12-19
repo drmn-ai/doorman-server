@@ -6,11 +6,16 @@
  * `sitesFromEnv`), so a real site's details stay in the hosting project and out of this public
  * repository. Without DOORMAN_SITES, the service answers for the example site below. Secrets such as
  * the AI provider's key come from their own environment variables, never from DOORMAN_SITES.
- * Chat uses ai.base_url, ai.model, and ai.api_key_env (any OpenAI-compatible host; xAI by default).
- * Voice is separate: xAI unless voice_provider is deepgram. The Deepgram key is DEEPGRAM_API_KEY.
+ * Chat uses ai.base_url, ai.model, and ai.api_key_env (any OpenAI-compatible host: xAI by default,
+ * OpenAI, or Gemini at https://generativelanguage.googleapis.com/v1beta/openai/).
+ * Voice is separate: voice_provider is xai (default), openai, gemini or deepgram. The first three take
+ * ai.voice_model and ai.voice_name, and their key from ai.voice_key_env (by default the chat key when
+ * chat is on the same provider, otherwise XAI_API_KEY, OPENAI_API_KEY or GEMINI_API_KEY). The Deepgram
+ * key is DEEPGRAM_API_KEY.
  */
 import { LEAD_DEFAULTS, readLeadConfig, type LeadConfig } from './leads.ts';
 import { ORDER_DEFAULTS, readOrderConfig, type OrderConfig } from './orders.ts';
+import { REALTIME_DEFAULTS, isRealtimeProvider } from './voice/realtime.ts';
 import { DEEPGRAM_DEFAULTS, readDeepgramConfig, readVoiceProvider, voiceEnvActive, type DeepgramConfig, type VoiceEnv, type VoiceProvider } from './voice/deepgram.ts';
 
 export interface SiteConfig {
@@ -42,7 +47,7 @@ export interface SiteConfig {
 	skip_pages: string[];
 	chat: boolean;
 	voice: boolean;
-	/** Who speaks on a voice call. Chat stays on `ai`. xAI unless this is deepgram. */
+	/** Who speaks on a voice call: xai, openai, gemini or deepgram. Chat stays on `ai`. */
 	voice_provider: VoiceProvider;
 	/** Deepgram Voice Agent settings. Used only when voice_provider is deepgram. */
 	deepgram: DeepgramConfig;
@@ -66,10 +71,16 @@ export interface SiteConfig {
 	ai: {
 		base_url: string;
 		model: string;
+		/** The speech-to-speech model for xai, openai and gemini voice. Defaults per provider. */
 		voice_model: string;
 		voice_name: string;
 		/** The environment variable that holds this site's AI provider key. */
 		api_key_env: string;
+		/**
+		 * The environment variable that holds the voice provider's key. Empty: the chat key when chat is
+		 * on the same provider, otherwise XAI_API_KEY, OPENAI_API_KEY or GEMINI_API_KEY.
+		 */
+		voice_key_env: string;
 	};
 	limits: {
 		daily_replies: number;
@@ -125,6 +136,7 @@ const EXAMPLE: SiteConfig = {
 		voice_model: 'grok-voice-latest',
 		voice_name: 'eve',
 		api_key_env: 'XAI_API_KEY',
+		voice_key_env: '',
 	},
 	limits: {
 		daily_replies: 500,
@@ -171,7 +183,7 @@ function isObject(value: unknown): value is Json {
  * Reads the sites from DOORMAN_SITES: a JSON array of site objects (one object alone also works),
  * in the shape of `SiteConfig`. Only `id`, `domain`, `website` and `name` are required. A missing
  * field takes the default below; `ai`, `limits`, `text`, `deepgram`, and `leads` may set just the fields they change.
- * `voice_provider` is `xai` or `deepgram`. Chat stays on the `ai` fields either way.
+ * `voice_provider` is `xai`, `openai`, `gemini` or `deepgram`. Chat stays on the `ai` fields either way.
  * Unset or blank, it returns the example site. Anything that can't be used throws, naming the site
  * and the field, so a mistake shows up in the logs instead of a site quietly answering wrong.
  * `website`, `origins` and `ai.base_url` must use https://; http:// is accepted only for a local
@@ -245,9 +257,10 @@ function applyVoiceEnv(base: SiteConfig, env: NodeJS.ProcessEnv): SiteConfig {
 		throw new Error(`DOORMAN_SITES: site "${base.id}": ${field} ${why}.`);
 	};
 	const voice_provider = readVoiceProvider(undefined, env.DOORMAN_VOICE_PROVIDER, fail);
+	const spoken = isRealtimeProvider(voice_provider) ? REALTIME_DEFAULTS[voice_provider] : REALTIME_DEFAULTS.xai;
 	return {
 		...base,
-		ai: { ...base.ai },
+		ai: { ...base.ai, voice_model: spoken.model, voice_name: spoken.voice },
 		invite: { ...base.invite },
 		limits: { ...base.limits },
 		text: { ...base.text },
@@ -368,6 +381,12 @@ function siteFromInput(item: unknown, index: number, allowHttp: boolean, env: No
 	const deepgram = voice && voice_provider === 'deepgram'
 		? readDeepgramConfig(input.deepgram, env as VoiceEnv, fail)
 		: { ...DEEPGRAM_DEFAULTS };
+	// Without a voice model or voice of its own, a site gets its voice provider's defaults.
+	const spoken = isRealtimeProvider(voice_provider) ? REALTIME_DEFAULTS[voice_provider] : REALTIME_DEFAULTS.xai;
+	const keyEnv = (field: string, value: unknown, fallback: string): string => {
+		const name = str(field, value, fallback).trim();
+		return name === '' || /^[A-Z][A-Z0-9_]{0,127}$/.test(name) ? name : fail(field, 'must be an environment variable name such as OPENAI_API_KEY');
+	};
 	const leads = readLeadConfig(input.leads, allowHttp, fail);
 	const orders = readOrderConfig(input.orders, allowHttp, fail);
 	// A visitor who types an order number and email to look up an order has not agreed to be
@@ -404,9 +423,10 @@ function siteFromInput(item: unknown, index: number, allowHttp: boolean, env: No
 		ai: {
 			base_url: baseUrl,
 			model: str('ai.model', ai.model, EXAMPLE.ai.model),
-			voice_model: str('ai.voice_model', ai.voice_model, EXAMPLE.ai.voice_model),
-			voice_name: str('ai.voice_name', ai.voice_name, EXAMPLE.ai.voice_name),
+			voice_model: str('ai.voice_model', ai.voice_model, spoken.model),
+			voice_name: str('ai.voice_name', ai.voice_name, spoken.voice),
 			api_key_env: str('ai.api_key_env', ai.api_key_env, EXAMPLE.ai.api_key_env),
+			voice_key_env: keyEnv('ai.voice_key_env', ai.voice_key_env, ''),
 		},
 		limits: {
 			daily_replies: count('limits.daily_replies', limits.daily_replies, EXAMPLE.limits.daily_replies),

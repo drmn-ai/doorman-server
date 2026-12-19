@@ -1,7 +1,7 @@
 /**
  * show_on_page for website chat. The widget sends the targets it found on the visitor's page
  * (sections, tabs, links to the site's other pages) with each message. The model may pick one,
- * and the reply tells the widget to show it: scroll there, switch the tab, or show the link.
+ * and the reply tells the widget to show it: scroll there, switch the tab, or open the page in the same tab.
  * The model can only pick an id from this list; the widget checks it again against the page.
  */
 import type { ChatTool } from './brain.ts';

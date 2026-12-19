@@ -87,6 +87,11 @@ export class ChatBrain implements Brain {
 		const tools = context.tools ?? [];
 		const apiMessages: ApiMessage[] = await this.messages(messages, context, await this.knowledge.search(last, 4));
 		const cache = this.cacheHeaders(context);
+		const limits = this.limits();
+		if (tools.length && this.host() === 'api.openai.com' && /^gpt-6-luna(?:-|$)/i.test(this.settings.model)) {
+			// Luna requires explicit none for Chat Completions function calling.
+			limits.reasoning_effort = 'none';
+		}
 		const toolFields = tools.length === 0 ? {} : {
 			tools: tools.map((tool) => ({
 				type: 'function',
@@ -97,7 +102,7 @@ export class ChatBrain implements Brain {
 		let savedMessage = '';
 		for (let round = 0; round < 4; round++) {
 			const withTools = round < 3 ? toolFields : {};
-			const turn = await this.complete(apiMessages, withTools, round === 0, cache);
+			const turn = await this.complete(apiMessages, withTools, limits, cache);
 			if (turn.kind === 'text') {
 				return turn.cut && turn.body !== '' ? `${turn.body} …` : turn.body;
 			}
@@ -120,19 +125,15 @@ export class ChatBrain implements Brain {
 		return savedMessage;
 	}
 
-	/**
-	 * One completion. On the first round, a provider that rejects the length cap or the tools gets
-	 * a second try without those fields. Later rounds already contain tool results, so they are not retried that way.
-	 */
-	private async complete(messages: ApiMessage[], extra: Record<string, unknown>, retryBare: boolean, cache: Record<string, string> = {}): Promise<Completion> {
-		const payload = { model: this.settings.model, messages };
-		const limits = this.limits();
+	private async complete(messages: ApiMessage[], extra: Record<string, unknown>, limits: Record<string, unknown>, cache: Record<string, string> = {}): Promise<Completion> {
+		const payload = { model: this.settings.model, messages, ...extra };
 		const url = this.settings.base_url.replace(/\/+$/, '') + '/chat/completions';
 		const headers = { Authorization: `Bearer ${this.settings.api_key}`, ...cache };
-		let response = await this.post(url, headers, { ...payload, ...limits, ...extra });
-		const optional = Object.keys(limits).length + Object.keys(extra).length > 0;
-		if (retryBare && optional && response !== null && response.status === 400) {
-			response = await this.post(url, headers, payload);
+		let response = await this.post(url, headers, { ...payload, ...limits });
+		// Keep the cap and tool definitions. Remember the fallback only for this reply.
+		if (response?.status === 400 && limits.reasoning_effort === 'low') {
+			delete limits.reasoning_effort;
+			response = await this.post(url, headers, { ...payload, ...limits });
 		}
 		if (response === null || response.status !== 200) {
 			return { kind: 'failed', status: response?.status ?? 'no response' };
@@ -196,8 +197,9 @@ export class ChatBrain implements Brain {
 	}
 
 	/**
-	 * Fields that keep each reply's cost bounded: a cap on its length and, on known reasoning models
-	 * (xAI, OpenAI, Gemini), low reasoning effort. Reasoning tokens are billed like reply tokens.
+	 * Fields that keep each reply's cost bounded: a cap on its length and, on the reasoning models of
+	 * xAI, OpenAI and Gemini, low reasoning effort.
+	 * Reasoning tokens are billed like reply tokens.
 	 */
 	limits(): Record<string, unknown> {
 		const fields: Record<string, unknown> = {};
@@ -266,25 +268,6 @@ export class ChatBrain implements Brain {
 			lines.push(pageText(pages));
 		}
 		return lines.join('\n\n');
-	}
-}
-
-/**
- * Whether a model is known to take reasoning_effort "low" on chat completions: Grok on xAI, the GPT-5 and
- * GPT-6 families on OpenAI, and Gemini 3 and later on Google's OpenAI-compatible host. Any other model gets
- * no effort field, because a model that doesn't reason refuses it.
- */
-export function lowEffort(host: string, model: string): boolean {
-	const id = model.toLowerCase();
-	switch (host) {
-		case 'api.x.ai':
-			return id.startsWith('grok-');
-		case 'api.openai.com':
-			return /^gpt-[56](\.|-|$)/.test(id);
-		case 'generativelanguage.googleapis.com':
-			return /^gemini-([3-9]|\d\d)/.test(id);
-		default:
-			return false;
 	}
 }
 
@@ -367,4 +350,23 @@ function savedNote(output: string): string {
 		// Not a lead result.
 	}
 	return '';
+}
+
+/**
+ * Reasoning models known to take reasoning_effort "low" on chat completions: Grok, OpenAI's GPT-5 and
+ * GPT-6 families, and Gemini 3 and later on Google's OpenAI-compatible address. Other models get no
+ * effort field, since a model without reasoning refuses it.
+ */
+export function lowEffort(host: string, model: string): boolean {
+	const m = model.toLowerCase();
+	switch (host) {
+		case 'api.x.ai':
+			return m.startsWith('grok-');
+		case 'api.openai.com':
+			return /^gpt-[56](\.|-|$)/.test(m);
+		case 'generativelanguage.googleapis.com':
+			return /^gemini-([3-9]|\d\d)/.test(m);
+		default:
+			return false;
+	}
 }
