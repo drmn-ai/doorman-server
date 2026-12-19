@@ -660,6 +660,7 @@ form svg { width: 18px; height: 18px; }
 				// The doorman answers what it heard: a pending interruption would have cancelled this call.
 				// Its words after a tool answer are a new turn, for end_call's goodbye.
 				call.visitorTalking = false;
+				call.answering = true;
 				this.geminiTurnDone( call, false );
 				msg.toolCall.functionCalls.forEach( ( fn ) => this.onGeminiFunction( call, fn ) );
 				return;
@@ -677,11 +678,17 @@ form svg { width: 18px; height: 18px; }
 				this.stopPlayback( call );
 				this.visitorSpeaking( call );
 				this.geminiTurnDone( call, false );
+				call.answering = false;
 				call.heard = null;
 			}
 			const heard = content.inputTranscription && content.inputTranscription.text;
 			if ( typeof heard === 'string' && heard !== '' ) {
-				this.visitorSpeaking( call );
+				// Gemini can send the transcript of what the doorman is already answering late, even after an
+				// end_call for that goodbye. That isn't new speech, so it doesn't keep the call open. Words while
+				// the doorman talks come with `interrupted`, and words after its turn are new.
+				if ( ! call.answering ) {
+					this.visitorSpeaking( call );
+				}
 				if ( ! call.heard ) {
 					call.heard = this.addVisitorLine( call, '' );
 				}
@@ -691,6 +698,7 @@ form svg { width: 18px; height: 18px; }
 			const parts = content.modelTurn && Array.isArray( content.modelTurn.parts ) ? content.modelTurn.parts : [];
 			const said = content.outputTranscription && content.outputTranscription.text;
 			if ( parts.length || ( typeof said === 'string' && said !== '' ) ) {
+				call.answering = true;
 				if ( ! call.inTurn ) {
 					call.inTurn = true;
 					call.visitorTalking = false;
@@ -711,6 +719,7 @@ form svg { width: 18px; height: 18px; }
 				}
 			}
 			if ( content.turnComplete ) {
+				call.answering = false;
 				this.geminiTurnDone( call, true );
 				// A transcript of what the visitor said can still arrive after the doorman starts answering; it
 				// joins the same line, above the answer. Once the turn is over, the next words start a new line.
@@ -1471,8 +1480,11 @@ form svg { width: 18px; height: 18px; }
 				this.openForm = null;
 				const done = data.message || t.formDone || t.sent;
 				this.add( 'bot', done );
-				// The assistant learns the request went, so it doesn't offer the form again.
-				this.history.push( { role: 'assistant', content: done } );
+				// The assistant learns the request went, so it doesn't offer the form again. During a call the
+				// line joins the history with the call's other lines when it ends, so it isn't added twice.
+				if ( ! this.call ) {
+					this.history.push( { role: 'assistant', content: done } );
+				}
 				if ( t.sent ) {
 					this.add( 'note', t.sent );
 				}
@@ -1517,7 +1529,12 @@ form svg { width: 18px; height: 18px; }
 					return { error: ( data && data.message ) || 'Unknown tool.' };
 				}
 				const output = Object.assign( {}, data );
-				delete output.action;
+				if ( output.action ) {
+					// A button for the chat, such as add to cart: a call can't show it, so the doorman mustn't say it did.
+					delete output.action;
+					output.message = 'No button can be shown during a call. Do not say a button was added. Offer to help the '
+						+ 'visitor find it on the page, or tell them they can ask for it in the chat after the call.';
+				}
 				return output;
 			} catch ( err ) {
 				return { error: 'The tool did not answer.' };
