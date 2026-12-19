@@ -48,12 +48,14 @@ function deepgramSite(deepgram: Partial<DeepgramConfig> = {}, voice = true): Sit
 	};
 }
 
-test('voice stays on xAI until a site or the deployment asks for Deepgram', () => {
+test('voice stays on xAI until a site or the deployment asks for another provider', () => {
 	assert.equal(readVoiceProvider(undefined, undefined, fail), 'xai');
 	assert.equal(readVoiceProvider(undefined, '  ', fail), 'xai');
 	assert.equal(readVoiceProvider(undefined, ' Deepgram ', fail), 'deepgram');
 	assert.equal(readVoiceProvider('xai', 'deepgram', fail), 'xai');
-	assert.throws(() => readVoiceProvider('openai', undefined, fail), /voice_provider must be xai or deepgram$/);
+	assert.equal(readVoiceProvider('OpenAI', undefined, fail), 'openai');
+	assert.equal(readVoiceProvider(undefined, 'gemini', fail), 'gemini');
+	assert.throws(() => readVoiceProvider('grok', undefined, fail), /voice_provider must be xai, openai, gemini or deepgram$/);
 	assert.throws(() => readVoiceProvider(undefined, 'nope', fail), /DOORMAN_VOICE_PROVIDER/);
 
 	const [fromSite] = sitesFromEnv(JSON.stringify([{ ...MINIMAL, voice_provider: 'deepgram' }]), false, {});
@@ -127,7 +129,7 @@ test('Deepgram settings take a site field, then an environment variable, then th
 	assert.equal(chatOnly.voice_provider, 'xai');
 	assert.throws(
 		() => sitesFromEnv(JSON.stringify([{ ...MINIMAL, voice: false, voice_provider: 'nope' }]), false, {}),
-		/voice_provider must be xai or deepgram/,
+		/voice_provider must be xai, openai, gemini or deepgram/,
 	);
 	assert.throws(
 		() => sitesFromEnv(JSON.stringify([MINIMAL]), false, { DOORMAN_VOICE_PROVIDER: 'nope' }),
@@ -431,7 +433,7 @@ test('Deepgram voice keeps the same limits and hides the key when the grant fail
 	assert.equal(limited.calls.length, 4);
 });
 
-test('the widget speaks both xAI and Deepgram and still stops on barge-in', () => {
+test('the widget speaks xAI and Deepgram (and OpenAI and Gemini) and still stops on barge-in', () => {
 	const widget = readFileSync(new URL('../public/assets/widget.js', import.meta.url), 'utf8');
 	for (const piece of [
 		'xai-client-secret.',
@@ -466,7 +468,9 @@ test('the widget speaks both xAI and Deepgram and still stops on barge-in', () =
 	assert.match(widget, /this\.input\.value = text/);
 	assert.equal(widget.includes('deliverUndelivered'), false);
 	assert.equal(widget.includes('queued.slice( queued.length - limit )'), false);
-	assert.match(widget, /Voice text stays out of the chat history/);
+	// One conversation across typing and talking: what was said on a call joins the chat history when it ends.
+	assert.match(widget, /The call's lines join the chat history when it ends/);
+	assert.match(widget, /this\.keepCallLines\( call \)/);
 	const eight = textToRestore(Array.from({ length: 8 }, (_, i) => `line ${i}`));
 	assert.equal(eight.omitted, 0);
 	assert.equal(eight.text, Array.from({ length: 8 }, (_, i) => `line ${i}`).join('\n'));

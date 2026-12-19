@@ -7,6 +7,7 @@ You will need:
 - Node.js 22.18 or newer on your computer, to run the setup form.
 - A Vercel account. The Hobby plan is enough.
 - An xAI API key, from [console.x.ai](https://console.x.ai), for the default chat and for xAI voice. Chat can use another OpenAI-compatible host instead: set `ai.base_url`, `ai.model`, and `ai.api_key_env` on the site, and put that host's key in the variable you name.
+- An OpenAI key ([platform.openai.com](https://platform.openai.com/api-keys)) or a Gemini key ([aistudio.google.com](https://aistudio.google.com/apikey)), only when voice uses OpenAI or Gemini and chat is on another provider.
 - A Deepgram API key, from [deepgram.com](https://deepgram.com), only when voice uses Deepgram. Deepgram voice pairs with whatever chat provider you configured.
 - A website with a `sitemap.xml`, and access to its DNS so you can add one subdomain.
 - Access to edit the website's pages, to add one script tag.
@@ -81,7 +82,8 @@ Open **Settings → Environment Variables** and add each of these for **Producti
 | `DOORMAN_ALIASES` | From the form, or the line you wrote in step 2. |
 | `VISITOR_SALT` | From the form. Mark it **Sensitive**. |
 | `XAI_API_KEY` | Default chat key, and the key xAI voice uses. Mark it **Sensitive**. If `ai.api_key_env` names another variable, set that one for chat instead. |
-| `DOORMAN_VOICE_PROVIDER` | Optional. `xai` (default) or `deepgram`, for sites that omit `voice_provider`. A site's own value wins. |
+| `DOORMAN_VOICE_PROVIDER` | Optional. `xai` (default), `openai`, `gemini` or `deepgram`, for sites that omit `voice_provider`. A site's own value wins. |
+| `OPENAI_API_KEY` / `GEMINI_API_KEY` | Only when voice is on OpenAI or Gemini while chat is on another provider. Mark it **Sensitive**. With chat on the same provider, voice uses the chat key, unless the site sets `ai.voice_key_env`: then voice always uses the variable it names. |
 | `DEEPGRAM_API_KEY` | Deepgram voice only. Mark it **Sensitive**. Leave it out when voice stays on xAI. If a site or `DOORMAN_VOICE_PROVIDER` still selects `deepgram` and this key is missing, the microphone stays hidden and `/v1/voice/session` is turned off. It does not switch the provider back to xAI. Chat does not read it. |
 | `DATABASE_URL` | Already there if Neon set it in step 3. |
 | `DOORMAN_POSITION` | Optional. Where the widget button sits: `bottom-right` (default), `bottom-left`, `bottom-center`, `middle-right` or `middle-left`. |
