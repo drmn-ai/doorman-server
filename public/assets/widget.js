@@ -374,6 +374,8 @@ form svg { width: 18px; height: 18px; }
 			this.talk.classList.add( 'live' );
 			this.talk.querySelector( 'span' ).textContent = t.stop;
 			const status = this.add( 'note', t.connecting );
+			// Marks where the call's lines start, before anything can be added after it while the call connects.
+			call.startEl = status;
 			try {
 				call.stream = await navigator.mediaDevices.getUserMedia( { audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } } );
 			} catch ( err ) {
@@ -399,7 +401,6 @@ form svg { width: 18px; height: 18px; }
 					return this.endCall( true );
 				}
 				call.provider = PROVIDERS.indexOf( data.provider ) === -1 ? 'xai' : data.provider;
-				call.startEl = status;
 				withEndCall( call.provider, data );
 				withShowOnPage( call.provider, data, this.collectActions() );
 				if ( call.recap ) {
@@ -1490,9 +1491,9 @@ form svg { width: 18px; height: 18px; }
 				this.openForm = null;
 				const done = data.message || t.formDone || t.sent;
 				this.add( 'bot', done );
-				// The assistant learns the request went, so it doesn't offer the form again. Once a call has its
-				// marker, the line joins the history with the call's other lines when it ends, so it isn't added twice.
-				if ( ! this.call || ! this.call.startEl ) {
+				// The assistant learns the request went, so it doesn't offer the form again. During a call the line
+				// joins the history with the call's other lines when it ends, so it isn't added twice.
+				if ( ! this.call ) {
 					this.history.push( { role: 'assistant', content: done } );
 				}
 				if ( t.sent ) {
