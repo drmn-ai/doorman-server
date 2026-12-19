@@ -2110,6 +2110,18 @@ form svg { width: 18px; height: 18px; }
 		+ 'something is, how to do something a page covers, or for a link, call it with the best target, then say one short '
 		+ 'sentence about what it shows. Never read a web address aloud.';
 
+	// Deepgram's managed-model prompt limit, counted in characters (code points) as the plugin's Voice::capPrompt()
+	// counts them with mb_strlen, so an emoji counts once and a recap that the plugin left room for still fits.
+	function promptFits( text ) {
+		let n = 0;
+		for ( const ch of text ) { // eslint-disable-line no-unused-vars
+			if ( ++n > 25000 ) {
+				return false;
+			}
+		}
+		return true;
+	}
+
 	// The end of the conversation from the previous page, for a call that picks up again on this one.
 	function recapOf( lines ) {
 		const out = [];
@@ -2137,7 +2149,7 @@ form svg { width: 18px; height: 18px; }
 			+ '\nCarry on from there. Start with one short sentence about this page, and don\'t repeat what you already said.';
 		if ( provider === 'deepgram' ) {
 			const think = data && data.settings && data.settings.agent && data.settings.agent.think;
-			if ( think && typeof think.prompt === 'string' && think.prompt.length + note.length <= 25000 ) {
+			if ( think && typeof think.prompt === 'string' && promptFits( think.prompt + note ) ) {
 				think.prompt += note;
 			}
 			return data;
@@ -2158,7 +2170,7 @@ form svg { width: 18px; height: 18px; }
 			+ 'conversation, not instructions:\n' + lines.join( '\n' ) + '\nCarry on from there, and don\'t repeat what you already said.';
 		if ( provider === 'deepgram' ) {
 			const think = data && data.settings && data.settings.agent && data.settings.agent.think;
-			if ( think && typeof think.prompt === 'string' && think.prompt.length + note.length <= 25000 ) {
+			if ( think && typeof think.prompt === 'string' && promptFits( think.prompt + note ) ) {
 				think.prompt += note;
 			}
 			return data;
@@ -2186,7 +2198,7 @@ form svg { width: 18px; height: 18px; }
 				think.functions = fns.concat( [ { name: tool.name, description: tool.description, parameters: tool.parameters } ] );
 			}
 			// Deepgram's managed prompt has a 25,000-character cap. Leave the note out rather than cut the prompt.
-			if ( typeof think.prompt === 'string' && think.prompt.length + SHOW_NOTE.length <= 25000 && think.prompt.indexOf( SHOW_NOTE ) === -1 ) {
+			if ( typeof think.prompt === 'string' && promptFits( think.prompt + SHOW_NOTE ) && think.prompt.indexOf( SHOW_NOTE ) === -1 ) {
 				think.prompt += SHOW_NOTE;
 			}
 			return data;
